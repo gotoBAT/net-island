@@ -2305,7 +2305,7 @@ dependencies = [
 
 [[package]]
 name = "net-island"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
