@@ -129,3 +129,11 @@ export function egressFull(eg: { country: string; country_code: string; region: 
   const parts = [egressCountry(eg), eg.region, eg.city].filter(Boolean);
   return parts.filter((p, i) => parts.indexOf(p) === i).join(" · ");
 }
+
+/** 国家·城市，如“美国·洛杉矶”；没有城市时用州/省，都没有就只显示国家。 */
+export function egressShort(eg: { country: string; country_code: string; region: string; city: string } | null): string {
+  if (!eg) return "";
+  const c = egressCountry(eg);
+  const local = eg.city || eg.region;
+  return local && local !== c ? `${c}·${local}` : c;
+}

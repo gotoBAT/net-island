@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import Sparkline from "./Sparkline.svelte";
-  import { COLORS, clock, copyText, egressCountry, egressFull, egressPlace, flag, hhmm, hint, latencyColor, modeLabel } from "./lib/format";
+  import { COLORS, clock, copyText, egressFull, egressPlace, egressShort, flag, hhmm, hint, latencyColor, modeLabel } from "./lib/format";
   import type { Color, Layout, Report, Status } from "./lib/types";
 
   let { report, status, now, layout, onToast }: {
@@ -175,8 +175,8 @@
     </div>
     <button class="tile click" disabled={!eg} onclick={() => eg && copy(eg.ip, "出口 IP")} title="点击复制">
       <div class="k">出口 {egressAge != null ? `· ${egressAge < 60 ? "刚刚" : `${Math.floor(egressAge / 60)} 分钟前`}` : ""}</div>
-      <div class="v sm" title={egressFull(eg)}>{flag(eg?.country_code)} {eg ? egressPlace(eg) : "—"}</div>
-      <div class="sub">{eg ? [egressCountry(eg), eg.region].filter((x, i, a) => x && x !== egressPlace(eg) && a.indexOf(x) === i).join(" · ") || " " : " "}</div>
+      <div class="v sm" title={egressFull(eg)}>{flag(eg?.country_code)} {eg ? egressShort(eg) : "—"}</div>
+      <div class="sub">{eg?.region && eg.region !== eg.city ? eg.region : " "}</div>
       <div class="mono">{eg?.ip ?? "—"}</div>
     </button>
     <button class="tile click" disabled={!report?.domestic_ip} onclick={() => report?.domestic_ip && copy(report.domestic_ip, "国内出口 IP")} title="点击复制">

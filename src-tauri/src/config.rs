@@ -92,7 +92,7 @@ impl Default for Config {
             foreign_probe: "https://www.gstatic.com/generate_204".into(),
             domestic_probe: "https://www.baidu.com".into(),
             panel_url: String::new(),
-            notch_wing: 120.0,
+            notch_wing: 150.0,
             display: "all".into(),
             tray_text: true,
             labels: Labels::default(),

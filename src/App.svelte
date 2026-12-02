@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import Panel from "./Panel.svelte";
   import Sparkline from "./Sparkline.svelte";
-  import { COLORS, egressFull, egressPlace, flag, hint, latencyColor, shortText } from "./lib/format";
+  import { COLORS, egressFull, egressShort, flag, hint, latencyColor, shortText } from "./lib/format";
   import type { Layout, Mode, Report, Status } from "./lib/types";
 
   const isWindows = navigator.userAgent.includes("Windows");
@@ -34,8 +34,8 @@
 
   const ok = $derived(status.color === "green" || status.color === "blue");
   const eg = $derived(report?.egress ?? null);
-  // 收起态只显示最具体的地点（如“洛杉矶”），国旗已经表明国家。
-  const place = $derived(egressPlace(eg));
+  // 收起态显示“美国·洛杉矶”。
+  const place = $derived(egressShort(eg));
   const short = $derived(ok ? place || shortText(status.code, status.text) : shortText(status.code, status.text));
   const recent = $derived((report?.history ?? []).slice(-12));
   const ms = $derived(status.code === "stale" ? null : (report?.foreign_ms ?? null));
