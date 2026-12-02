@@ -42,6 +42,10 @@ fn taskbar() -> Option<(RECT, Option<RECT>)> {
 }
 
 pub fn setup(app: &AppHandle) {
+    if let Err(e) = super::build_window(app, "island") {
+        eprintln!("创建窗口失败：{e}");
+        return;
+    }
     apply(app, Mode::Collapsed);
     if let Some(w) = app.get_webview_window("island") {
         let _ = w.show();
@@ -104,7 +108,7 @@ pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
     let changed = std::mem::replace(&mut *MODE.lock().unwrap(), mode) != mode;
     let layout = Layout { platform: "windows", mode, pinned: pinned(), has_notch: false, notch_width: 0.0, bar_height: PILL_H };
     if changed || expanded {
-        let _ = app.emit("layout", layout.clone());
+        let _ = app.emit_to("island", "layout", layout.clone());
         if expanded {
             let _ = w.set_focus();
         }

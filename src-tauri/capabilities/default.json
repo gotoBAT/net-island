@@ -1,6 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "windows": ["island"],
-  "permissions": ["core:default", "opener:default", "autostart:default"]
+  "windows": [
+    "island*"
+  ],
+  "permissions": [
+    "core:default",
+    "opener:default",
+    "autostart:default"
+  ]
 }

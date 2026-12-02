@@ -24,17 +24,19 @@ async fn get_report(engine: Eng<'_>) -> Result<Option<Report>, String> {
 
 /// 切换窗口形态。mode 为空时按当前形态重新布局（前端启动时用）。
 #[tauri::command]
-fn set_mode(app: AppHandle, mode: Option<platform::Mode>) {
+fn set_mode(app: AppHandle, window: tauri::WebviewWindow, mode: Option<platform::Mode>) {
+    let label = window.label().to_string();
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
-        platform::apply(&a, mode.unwrap_or_else(platform::current_mode));
+        let m = mode.unwrap_or_else(|| platform::current_mode(&label));
+        platform::apply(&a, &label, m);
     });
 }
 
 #[tauri::command]
-fn set_pinned(app: AppHandle, pinned: bool) {
+fn set_pinned(app: AppHandle, window: tauri::WebviewWindow, pinned: bool) {
     platform::PINNED.store(pinned, std::sync::atomic::Ordering::SeqCst);
-    set_mode(app, None);
+    set_mode(app, window, None);
 }
 
 /// 对一个策略组里的所有节点测延迟（只读，不切换节点）。
@@ -172,6 +174,44 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
         .build(app)
 }
 
+/// 菜单栏圆点旁的短文字：正常时“美国 189ms”，异常时“代理不通”等。
+fn tray_title(r: &Report) -> String {
+    use state::Code::*;
+    let short = match r.status.code {
+        OkRouter | BackupTun => None,
+        RouterDirect | NotViaRouter => Some("可能直连"),
+        TunDirect => Some("出口直连"),
+        ProxyDown => Some("代理不通"),
+        RouterUnreachable => Some("路由器连不上"),
+        Offline => Some("网络不通"),
+        CheckError => Some("检查出错"),
+    };
+    if let Some(t) = short {
+        return t.to_string();
+    }
+    let country = r
+        .egress
+        .as_ref()
+        .map(|e| country_zh(&e.country_code).map(str::to_string).unwrap_or_else(|| e.country_code.clone()))
+        .unwrap_or_default();
+    match r.foreign_ms {
+        Some(ms) if !country.is_empty() => format!("{country} {ms}ms"),
+        Some(ms) => format!("{ms}ms"),
+        None => country,
+    }
+}
+
+fn country_zh(code: &str) -> Option<&'static str> {
+    Some(match code.to_ascii_uppercase().as_str() {
+        "CN" => "中国", "HK" => "香港", "TW" => "台湾", "MO" => "澳门", "JP" => "日本", "KR" => "韩国",
+        "SG" => "新加坡", "US" => "美国", "CA" => "加拿大", "GB" => "英国", "DE" => "德国", "FR" => "法国",
+        "NL" => "荷兰", "IN" => "印度", "AU" => "澳洲", "RU" => "俄罗斯", "MY" => "马来西亚", "TH" => "泰国",
+        "VN" => "越南", "PH" => "菲律宾", "ID" => "印尼", "TR" => "土耳其", "AE" => "阿联酋", "IT" => "意大利",
+        "ES" => "西班牙", "CH" => "瑞士", "SE" => "瑞典", "BR" => "巴西", "AR" => "阿根廷", "IL" => "以色列",
+        _ => return None,
+    })
+}
+
 async fn check_loop(app: AppHandle, engine: Arc<Engine>, tray: Option<TrayIcon>) {
     let mut last_color = None;
     // NETISLAND_DEMO_ALERT=1：第 2 轮假装状态变化，用来预览提醒效果（不影响网络）。
@@ -192,6 +232,8 @@ async fn check_loop(app: AppHandle, engine: Arc<Engine>, tray: Option<TrayIcon>)
                 last_color = Some(report.status.color);
             }
             let _ = t.set_tooltip(Some(format!("NetIsland · {}", report.status.text)));
+            let show_text = engine.config.lock().await.tray_text;
+            let _ = t.set_title(show_text.then(|| tray_title(&report)));
         }
         let interval = engine.config.lock().await.interval_secs.max(3);
         tokio::select! {
@@ -213,10 +255,11 @@ pub fn run() {
                 Config::default()
             });
             let wing = cfg.notch_wing;
+            let display = cfg.display.clone();
             let engine = Engine::new(cfg);
             app.manage(engine.clone());
             let tray = build_tray(&handle).map_err(|e| eprintln!("托盘创建失败：{e}")).ok();
-            platform::setup(&handle, wing);
+            platform::setup(&handle, wing, &display);
             tauri::async_runtime::spawn(check_loop(handle, engine, tray));
             Ok(())
         })

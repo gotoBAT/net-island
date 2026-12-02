@@ -71,6 +71,10 @@ pub struct Config {
     pub panel_url: String,
     /// macOS 刘海两侧各露出多宽（px）。
     pub notch_wing: f64,
+    /// macOS 显示在哪些屏幕："all" 每块屏都显示（无刘海的屏在菜单栏正中）；"notch" 只在刘海屏；"main" 只在主屏。
+    pub display: String,
+    /// 菜单栏圆点旁显示文字（如“美国 189ms”）。
+    pub tray_text: bool,
     pub labels: Labels,
 }
 
@@ -89,6 +93,8 @@ impl Default for Config {
             domestic_probe: "https://www.baidu.com".into(),
             panel_url: String::new(),
             notch_wing: 120.0,
+            display: "all".into(),
+            tray_text: true,
             labels: Labels::default(),
         }
     }
