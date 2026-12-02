@@ -66,3 +66,44 @@ export function shortText(code: string, fallback: string): string {
   };
   return m[code] ?? fallback;
 }
+
+export function hhmm(ts: number): string {
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 每种状态的“下一步该做什么”。 */
+export function hint(code: string): string {
+  const m: Record<string, string> = {
+    ok_router: "流量经 R76S 代理出国，一切正常",
+    backup_tun: "未经软路由，本机 TUN 正在接管流量",
+    router_direct: "国外流量没走代理：看看 OpenClash 是否在运行、本机是否被加入了绕过名单",
+    not_via_router: "网关不是 R76S，本机也没开 TUN：打开 Clash Verge 的 TUN 模式",
+    tun_direct: "TUN 开着但国外走了直连：检查规则或模式设置",
+    proxy_down: "国外不通、国内正常：节点可能失效了，测速后换一个",
+    router_unreachable: "连不上 R76S 上的 mihomo：检查路由器是否在线、controller 地址和密钥",
+    offline: "国内外都不通：检查 Wi‑Fi 或网线",
+    check_error: "检测本身出错：试试立即检测，或重启小组件",
+    stale: "检测停滞：试试立即检测，或重启小组件",
+  };
+  return m[code] ?? "";
+}
+
+export function modeLabel(mode: string | null): string {
+  return ({ rule: "规则", global: "全局", direct: "直连" } as Record<string, string>)[mode ?? ""] ?? "";
+}
+
+export async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+}

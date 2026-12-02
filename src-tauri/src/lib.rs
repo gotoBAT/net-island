@@ -22,12 +22,47 @@ async fn get_report(engine: Eng<'_>) -> Result<Option<Report>, String> {
     Ok(engine.last.lock().await.clone())
 }
 
+/// 切换窗口形态。mode 为空时按当前形态重新布局（前端启动时用）。
 #[tauri::command]
-fn set_expanded(app: AppHandle, expanded: bool) {
+fn set_mode(app: AppHandle, mode: Option<platform::Mode>) {
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
-        platform::apply(&a, expanded);
+        platform::apply(&a, mode.unwrap_or_else(platform::current_mode));
     });
+}
+
+#[tauri::command]
+fn set_pinned(app: AppHandle, pinned: bool) {
+    platform::PINNED.store(pinned, std::sync::atomic::Ordering::SeqCst);
+    set_mode(app, None);
+}
+
+/// 对一个策略组里的所有节点测延迟（只读，不切换节点）。
+#[tauri::command]
+async fn test_group(engine: Eng<'_>, group: String) -> Result<std::collections::HashMap<String, u64>, String> {
+    let client = engine.active_client().await.ok_or("没有可用的 controller")?;
+    let url = engine.config.lock().await.foreign_probe.clone();
+    match client.group_delay(&group, &url, 5000).await {
+        Ok(m) => Ok(m),
+        // 老版本内核没有 /group/{name}/delay，退回逐个测。
+        Err(_) => {
+            let proxies = client.proxies().await.map_err(|e| e.to_string())?;
+            let names = proxies.get(&group).map(|g| g.all.clone()).unwrap_or_default();
+            let mut out = std::collections::HashMap::new();
+            for n in names {
+                if let Ok(d) = client.delay(&n, &url, 5000).await {
+                    out.insert(n, d);
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// 前端报错转发到后端日志（stderr）。
+#[tauri::command]
+fn js_log(msg: String) {
+    eprintln!("[js] {msg}");
 }
 
 #[tauri::command]
@@ -139,8 +174,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
 
 async fn check_loop(app: AppHandle, engine: Arc<Engine>, tray: Option<TrayIcon>) {
     let mut last_color = None;
+    // NETISLAND_DEMO_ALERT=1：第 2 轮假装状态变化，用来预览提醒效果（不影响网络）。
+    let demo_alert = std::env::var("NETISLAND_DEMO_ALERT").is_ok();
+    let mut round = 0u64;
     loop {
-        let report = engine.run_once().await;
+        round += 1;
+        let mut report = engine.run_once().await;
+        if demo_alert && round == 2 {
+            report.changed = true;
+        }
         let _ = app.emit("report", &report);
         #[cfg(debug_assertions)]
         eprintln!("[report] {}", serde_json::to_string(&report).unwrap_or_default());
@@ -180,7 +222,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_report,
-            set_expanded,
+            js_log,
+            set_mode,
+            set_pinned,
+            test_group,
             check_now,
             retest_egress,
             select_proxy,

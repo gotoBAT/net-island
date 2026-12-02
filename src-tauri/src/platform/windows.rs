@@ -1,7 +1,7 @@
 //! Windows：任务栏托盘左边的小胶囊，点击后在任务栏上方展开详情。
 
-use super::Layout;
-use std::sync::atomic::{AtomicBool, Ordering};
+use super::{pinned, Layout, Mode};
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 use windows::core::w;
@@ -10,12 +10,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
-const PILL_W: f64 = 200.0;
+const PILL_W: f64 = 230.0;
 const PILL_H: f64 = 30.0;
-const PANEL_W: f64 = 440.0;
-const PANEL_H: f64 = 300.0;
+const PANEL_W: f64 = 480.0;
+const PANEL_H: f64 = 400.0;
 
-static EXPANDED: AtomicBool = AtomicBool::new(false);
+static MODE: Mutex<Mode> = Mutex::new(Mode::Collapsed);
+
+pub fn current_mode() -> Mode {
+    *MODE.lock().unwrap()
+}
 
 fn hwnd(w: &WebviewWindow) -> Option<HWND> {
     Some(HWND(w.hwnd().ok()?.0 as _))
@@ -38,15 +42,15 @@ fn taskbar() -> Option<(RECT, Option<RECT>)> {
 }
 
 pub fn setup(app: &AppHandle) {
-    apply(app, false);
+    apply(app, Mode::Collapsed);
     if let Some(w) = app.get_webview_window("island") {
         let _ = w.show();
         // 失去焦点时收起
         let a = app.clone();
         w.on_window_event(move |e| {
             if let tauri::WindowEvent::Focused(false) = e {
-                if EXPANDED.load(Ordering::SeqCst) {
-                    apply(&a, false);
+                if current_mode() == Mode::Expanded && !pinned() {
+                    apply(&a, Mode::Collapsed);
                 }
             }
         });
@@ -57,14 +61,15 @@ pub fn setup(app: &AppHandle) {
         std::thread::sleep(Duration::from_secs(2));
         let b = a.clone();
         let _ = a.run_on_main_thread(move || {
-            if !EXPANDED.load(Ordering::SeqCst) {
-                apply(&b, false);
+            if current_mode() != Mode::Expanded {
+                apply(&b, current_mode());
             }
         });
     });
 }
 
-pub fn apply(app: &AppHandle, expanded: bool) -> Option<Layout> {
+pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
+    let expanded = mode == Mode::Expanded;
     let w = app.get_webview_window("island")?;
     let h = hwnd(&w)?;
     let scale = w.scale_factor().unwrap_or(1.0);
@@ -96,8 +101,8 @@ pub fn apply(app: &AppHandle, expanded: bool) -> Option<Layout> {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, cw, ch, SWP_NOACTIVATE);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
-    let changed = EXPANDED.swap(expanded, Ordering::SeqCst) != expanded;
-    let layout = Layout { platform: "windows", expanded, has_notch: false, notch_width: 0.0, bar_height: PILL_H };
+    let changed = std::mem::replace(&mut *MODE.lock().unwrap(), mode) != mode;
+    let layout = Layout { platform: "windows", mode, pinned: pinned(), has_notch: false, notch_width: 0.0, bar_height: PILL_H };
     if changed || expanded {
         let _ = app.emit("layout", layout.clone());
         if expanded {

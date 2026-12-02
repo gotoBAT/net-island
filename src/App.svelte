@@ -3,21 +3,25 @@
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
   import Panel from "./Panel.svelte";
-  import { COLORS, countryName, flag, latencyColor, shortText } from "./lib/format";
-  import type { Layout, Report, Status } from "./lib/types";
+  import Sparkline from "./Sparkline.svelte";
+  import { COLORS, countryName, flag, hint, latencyColor, shortText } from "./lib/format";
+  import type { Layout, Mode, Report, Status } from "./lib/types";
 
   const isWindows = navigator.userAgent.includes("Windows");
 
   let report = $state<Report | null>(null);
   let layout = $state<Layout>({
     platform: isWindows ? "windows" : "macos",
-    expanded: false,
+    mode: "collapsed",
+    pinned: false,
     has_notch: true,
     notch_width: 0,
     bar_height: 32,
   });
   let now = $state(Date.now());
-  let toast = $state("");
+  let toast = $state<{ text: string; ok: boolean } | null>(null);
+  let flash = $state(false);
+  let alertTimer: ReturnType<typeof setTimeout> | undefined;
 
   // 超过 stale_secs 没有新结果就变灰（后端卡住时不会再发事件，所以在前端判断）。
   const status = $derived.by((): Status => {
@@ -32,101 +36,162 @@
   const eg = $derived(report?.egress ?? null);
   const country = $derived(countryName(eg?.country_code, eg?.country ?? ""));
   const short = $derived(ok ? country || shortText(status.code, status.text) : shortText(status.code, status.text));
+  const recent = $derived((report?.history ?? []).slice(-12));
+  const ms = $derived(status.code === "stale" ? null : (report?.foreign_ms ?? null));
 
-  function showToast(msg: string) {
-    toast = msg;
-    setTimeout(() => (toast = ""), 3000);
+  function setMode(mode: Mode) {
+    invoke("set_mode", { mode });
+  }
+
+  function showToast(text: string, ok = false) {
+    toast = { text, ok };
+    setTimeout(() => (toast = null), 2600);
+  }
+
+  // 状态颜色变化：mac 弹出提醒，Windows 胶囊闪烁。
+  function onChanged() {
+    flash = true;
+    setTimeout(() => (flash = false), 4500);
+    if (layout.platform === "macos" && layout.mode === "collapsed") {
+      setMode("alert");
+      clearTimeout(alertTimer);
+      alertTimer = setTimeout(() => {
+        if (layout.mode === "alert") setMode("collapsed");
+      }, 4500);
+    }
   }
 
   onMount(() => {
     const t = setInterval(() => (now = Date.now()), 1000);
     const unlisten = [
-      listen<Report>("report", (e) => (report = e.payload)),
+      listen<Report>("report", (e) => {
+        report = e.payload;
+        if (e.payload.changed) onChanged();
+      }),
       listen<Layout>("layout", (e) => (layout = e.payload)),
       listen<string>("toast", (e) => showToast(e.payload)),
     ];
     invoke<Report | null>("get_report").then((r) => r && (report = r));
-    // 让后端按当前状态再算一次布局并发事件。
-    invoke("set_expanded", { expanded: false });
+    invoke("set_mode", { mode: null });
     return () => {
       clearInterval(t);
       unlisten.forEach((p) => p.then((f) => f()));
     };
   });
-
-  function toggle() {
-    if (layout.platform === "windows") invoke("set_expanded", { expanded: !layout.expanded });
-  }
 </script>
 
+{#snippet dot(pulse: boolean)}
+  <span class="dot" class:pulse style:--c={COLORS[status.color]}></span>
+{/snippet}
+
 {#if layout.platform === "macos"}
-  <div class="mac" class:expanded={layout.expanded} style:--bar="{layout.bar_height}px">
-    {#if layout.expanded}
+  <div class="mac {layout.mode}" style:--bar="{layout.bar_height}px" style:--c={COLORS[status.color]}>
+    {#if layout.mode === "expanded"}
       <div class="mac-panel">
         <div class="spacer"></div>
-        <Panel {report} {status} {now} onError={showToast} />
+        <Panel {report} {status} {now} {layout} onToast={showToast} />
       </div>
     {:else}
       <div class="wings" style:grid-template-columns="1fr {layout.notch_width}px 1fr">
         <div class="wing left">
-          <span class="dot" style:background={COLORS[status.color]}></span>
+          {@render dot(!ok)}
           {#if ok && eg?.country_code}<span class="flag">{flag(eg.country_code)}</span>{/if}
           <span class="short" style:color={ok ? "#f2f2f7" : COLORS[status.color]}>{short}</span>
         </div>
         <div></div>
         <div class="wing right">
-          {#if report?.foreign_ms != null && status.code !== "stale"}
-            <span class="ms" style:color={latencyColor(report.foreign_ms)}>{report.foreign_ms} ms</span>
-          {:else}
-            <span class="ms" style:color={COLORS.gray}>—</span>
-          {/if}
+          {#if recent.length > 1}<Sparkline ticks={recent} width={34} height={14} dots={false} />{/if}
+          <span class="ms" style:color={latencyColor(ms)}>{ms != null ? `${ms}` : "—"}<small>ms</small></span>
         </div>
       </div>
+      {#if layout.mode === "alert"}
+        <div class="alert">
+          <span class="alert-text" style:color={COLORS[status.color]}>{status.text}</span>
+          <span class="alert-hint">{hint(status.code)}</span>
+        </div>
+      {/if}
     {/if}
   </div>
 {:else}
-  <div class="win" class:expanded={layout.expanded}>
-    {#if layout.expanded}
+  <div class="win {layout.mode}">
+    {#if layout.mode === "expanded"}
       <div class="win-panel">
-        <Panel {report} {status} {now} onError={showToast} />
+        <Panel {report} {status} {now} {layout} onToast={showToast} />
       </div>
     {:else}
-      <button class="pill" onclick={toggle} title={status.text}>
-        <span class="dot" style:background={COLORS[status.color]}></span>
+      <button
+        class="pill"
+        class:flash
+        style:--c={COLORS[status.color]}
+        onclick={() => setMode("expanded")}
+        title="{status.text}\n{hint(status.code)}"
+      >
+        {@render dot(!ok)}
         <span class="pill-text">{status.text}</span>
+        {#if ms != null}<span class="pill-ms" style:color={latencyColor(ms)}>{ms}</span>{/if}
       </button>
     {/if}
   </div>
 {/if}
 
-{#if toast}<div class="toast">{toast}</div>{/if}
+{#if toast}<div class="toast" class:ok={toast.ok}>{toast.text}</div>{/if}
 
 <style>
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--c);
+    box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--c) 28%, transparent);
+  }
+  .dot.pulse { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--c) 35%, transparent); }
+    50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 0%, transparent); }
+  }
+
+  /* ---------- macOS 刘海 ---------- */
   .mac {
     height: 100vh;
     width: 100vw;
     background: #000;
-    border-radius: 0 0 12px 12px;
+    border-radius: 0 0 14px 14px;
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
-  .mac.expanded {
-    border-radius: 0 0 26px 26px;
-    animation: drop 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
-  }
-  @keyframes drop {
-    from { transform: scaleY(0.6); transform-origin: top; opacity: 0.6; }
-    to { transform: scaleY(1); opacity: 1; }
+  .mac.alert { border-radius: 0 0 22px 22px; animation: grow 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.15); }
+  .mac.expanded { border-radius: 0 0 28px 28px; animation: grow 0.28s cubic-bezier(0.2, 0.9, 0.3, 1.1); }
+  @keyframes grow {
+    from { clip-path: inset(0 12% 40% 12% round 0 0 28px 28px); opacity: 0.4; }
+    to { clip-path: inset(0 0 0 0 round 0 0 28px 28px); opacity: 1; }
   }
   .mac-panel { height: 100%; display: flex; flex-direction: column; }
-  .spacer { height: calc(var(--bar) - 6px); flex: none; }
-  .wings { display: grid; height: 100%; align-items: center; }
-  .wing { display: flex; align-items: center; gap: 6px; padding: 0 12px; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 600; }
-  .wing.right { justify-content: flex-end; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: 0 0 6px currentColor; }
+  .spacer { height: calc(var(--bar) - 4px); flex: none; }
+  .wings { display: grid; height: var(--bar); flex: none; align-items: center; }
+  .wing { display: flex; align-items: center; gap: 7px; padding: 0 14px; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 600; }
+  .wing.right { justify-content: flex-end; gap: 8px; }
   .flag { font-size: 14px; }
-  .short { overflow: hidden; text-overflow: ellipsis; }
-  .ms { font-variant-numeric: tabular-nums; }
+  .short { overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.2px; }
+  .ms { font-variant-numeric: tabular-nums; font-weight: 650; }
+  .ms small { font-size: 10px; margin-left: 2px; opacity: 0.75; font-weight: 500; }
+  .alert {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 0 18px 6px;
+    text-align: center;
+    animation: fade 0.35s ease 0.08s both;
+  }
+  .alert-text { font-size: 14px; font-weight: 700; }
+  .alert-hint { font-size: 11px; color: #98989f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  @keyframes fade { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
+  /* ---------- Windows 任务栏 ---------- */
   .win { height: 100vh; width: 100vw; display: flex; align-items: flex-end; }
   .pill {
     all: unset;
@@ -136,35 +201,47 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 0 12px;
+    padding: 0 12px 0 11px;
     border-radius: 999px;
-    background: rgba(32, 32, 32, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(28, 28, 30, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.09);
     font-size: 12.5px;
     cursor: pointer;
+    transition: background 0.15s, border-color 0.3s;
   }
-  .pill:hover { background: rgba(48, 48, 48, 0.92); }
-  .pill-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill:hover { background: rgba(44, 44, 46, 0.95); }
+  .pill.flash { animation: flashb 0.9s ease-in-out 5; }
+  @keyframes flashb { 50% { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); } }
+  .pill-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill-ms { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 11.5px; }
   .win-panel {
     width: 100%;
     height: 100%;
-    background: #000;
-    border-radius: 16px;
+    background: #0b0b0c;
+    border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
+    animation: fade 0.2s ease;
   }
+
   .toast {
     position: fixed;
     left: 50%;
-    bottom: 10px;
+    bottom: 12px;
     transform: translateX(-50%);
-    background: rgba(255, 59, 48, 0.95);
+    background: rgba(255, 69, 58, 0.95);
     color: #fff;
     font-size: 12px;
-    padding: 5px 10px;
-    border-radius: 8px;
-    max-width: 90%;
+    padding: 6px 12px;
+    border-radius: 999px;
+    max-width: 88%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    animation: fade 0.2s ease;
+    z-index: 50;
   }
+  .toast.ok { background: rgba(48, 209, 88, 0.95); color: #04210d; }
 </style>

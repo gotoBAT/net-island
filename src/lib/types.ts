@@ -13,6 +13,7 @@ export interface OptionView {
 
 export interface GroupView {
   name: string;
+  kind: string;
   now: string;
   options: OptionView[];
 }
@@ -39,10 +40,13 @@ export interface Report {
   egress: Egress | null;
   egress_age_secs: number | null;
   domestic_ip: string | null;
+  mode: string | null;
+  router_api_ok: boolean;
   chain: string[];
-  chips: GroupView | null;
-  nodes: GroupView | null;
-  history: Color[];
+  groups: GroupView[];
+  history: Tick[];
+  changes: Change[];
+  changed: boolean;
   rounds_ok: number;
   rounds_fail: number;
   panel_url: string;
@@ -51,9 +55,23 @@ export interface Report {
   interval_secs: number;
 }
 
+export interface Tick {
+  color: Color;
+  ms: number | null;
+}
+
+export interface Change {
+  ts: number;
+  color: Color;
+  text: string;
+}
+
+export type Mode = "collapsed" | "alert" | "expanded";
+
 export interface Layout {
   platform: "macos" | "windows" | "other";
-  expanded: boolean;
+  mode: Mode;
+  pinned: boolean;
   has_notch: boolean;
   notch_width: number;
   bar_height: number;

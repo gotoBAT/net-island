@@ -139,6 +139,39 @@ impl Client {
         }
         Ok(())
     }
+
+    /// 让 mihomo 对一个组里所有节点测延迟。只发测试请求，不改任何设置。
+    pub async fn group_delay(&self, group: &str, url: &str, timeout_ms: u64) -> Result<HashMap<String, u64>> {
+        let path = format!(
+            "/group/{}/delay?url={}&timeout={timeout_ms}",
+            urlencoding::encode(group),
+            urlencoding::encode(url)
+        );
+        let (code, body) = self
+            .request_timeout("GET", &path, None, Duration::from_millis(timeout_ms + 3000))
+            .await?;
+        if !(200..300).contains(&code) {
+            bail!("测速失败 {code}: {}", String::from_utf8_lossy(&body));
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+
+    /// 单个节点/组测延迟。
+    pub async fn delay(&self, name: &str, url: &str, timeout_ms: u64) -> Result<u64> {
+        let path = format!(
+            "/proxies/{}/delay?url={}&timeout={timeout_ms}",
+            urlencoding::encode(name),
+            urlencoding::encode(url)
+        );
+        let (code, body) = self
+            .request_timeout("GET", &path, None, Duration::from_millis(timeout_ms + 2000))
+            .await?;
+        if !(200..300).contains(&code) {
+            bail!("超时");
+        }
+        let v: Value = serde_json::from_slice(&body)?;
+        v["delay"].as_u64().ok_or_else(|| anyhow!("超时"))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

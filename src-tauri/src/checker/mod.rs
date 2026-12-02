@@ -15,13 +15,28 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, Notify};
 
-const HISTORY: usize = 12;
+const HISTORY: usize = 30;
+const CHANGES: usize = 6;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupView {
     pub name: String,
+    pub kind: String,
     pub now: String,
     pub options: Vec<OptionView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Tick {
+    pub color: Color,
+    pub ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Change {
+    pub ts: u64,
+    pub color: Color,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,10 +62,15 @@ pub struct Report {
     pub egress: Option<Egress>,
     pub egress_age_secs: Option<u64>,
     pub domestic_ip: Option<String>,
+    pub mode: Option<String>,
+    pub router_api_ok: bool,
     pub chain: Vec<String>,
-    pub chips: Option<GroupView>,
-    pub nodes: Option<GroupView>,
-    pub history: Vec<Color>,
+    /// 链路上的策略组（从入口往下），用于切换节点。
+    pub groups: Vec<GroupView>,
+    pub history: Vec<Tick>,
+    pub changes: Vec<Change>,
+    /// 这一轮状态颜色和上一轮不同（首轮为 false）。
+    pub changed: bool,
     pub rounds_ok: u64,
     pub rounds_fail: u64,
     pub panel_url: String,
@@ -72,7 +92,8 @@ pub struct Engine {
     pub wake: Notify,
     force_egress: Mutex<bool>,
     egress: Mutex<Option<EgressCache>>,
-    history: Mutex<VecDeque<Color>>,
+    history: Mutex<VecDeque<Tick>>,
+    changes: Mutex<VecDeque<Change>>,
     counters: Mutex<(u64, u64)>,
     pub last: Mutex<Option<Report>>,
     http: reqwest::Client,
@@ -86,6 +107,7 @@ impl Engine {
             force_egress: Mutex::new(false),
             egress: Mutex::new(None),
             history: Mutex::new(VecDeque::new()),
+            changes: Mutex::new(VecDeque::new()),
             counters: Mutex::new((0, 0)),
             last: Mutex::new(None),
             http: probe::http(),
@@ -133,7 +155,8 @@ impl Engine {
             None => None,
         };
         let local_tun = if via_router { None } else { configs.as_ref().map(|c| c.0) };
-        let global_mode = configs.as_ref().map(|c| c.1 == "global").unwrap_or(false);
+        let mode = configs.as_ref().map(|c| c.1.clone()).filter(|m| !m.is_empty());
+        let global_mode = mode.as_deref() == Some("global");
 
         // 2. 探测（并发）
         let (foreign_ms, domestic_ms) = tokio::join!(
@@ -159,7 +182,7 @@ impl Engine {
             (Some(p), Some(e)) => mihomo::resolve_chain(p, e),
             _ => vec![],
         };
-        let (chips, nodes) = proxies.as_ref().map(|p| group_views(p, &chain)).unwrap_or((None, None));
+        let groups = proxies.as_ref().map(|p| group_views(p, &chain)).unwrap_or_default();
 
         // 4. 出口（有缓存）
         let source = if via_router { "router" } else if client.is_some() { "local" } else { "none" };
@@ -185,13 +208,23 @@ impl Engine {
         };
         let status = state::classify(&snap, &cfg.labels, &group_label);
 
-        let history = {
+        let ts = now_ms();
+        let (history, changed) = {
             let mut h = self.history.lock().await;
-            h.push_back(status.color);
+            let changed = h.back().map(|t| t.color != status.color).unwrap_or(false);
+            h.push_back(Tick { color: status.color, ms: foreign_ms });
             while h.len() > HISTORY {
                 h.pop_front();
             }
-            h.iter().copied().collect()
+            (h.iter().copied().collect(), changed)
+        };
+        let changes = {
+            let mut c = self.changes.lock().await;
+            if changed || c.is_empty() {
+                c.push_front(Change { ts, color: status.color, text: status.text.clone() });
+                c.truncate(CHANGES);
+            }
+            c.iter().cloned().collect()
         };
         let (rounds_ok, rounds_fail) = {
             let mut c = self.counters.lock().await;
@@ -201,7 +234,7 @@ impl Engine {
 
         let report = Report {
             status,
-            ts: now_ms(),
+            ts,
             source,
             controller: client.as_ref().map(|c| c.describe()),
             core_version,
@@ -214,10 +247,13 @@ impl Engine {
             egress,
             egress_age_secs: egress_age,
             domestic_ip: egress_domestic,
+            mode,
+            router_api_ok,
             chain,
-            chips,
-            nodes,
+            groups,
             history,
+            changes,
+            changed,
             rounds_ok,
             rounds_fail,
             panel_url: cfg.panel_url.clone(),
@@ -293,38 +329,28 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// chips：链路里最后一个“选项大多是组”的 Selector（如“实测国家”）；
-/// nodes：链路里最后一个“选项大多是节点”的 Selector（如“日本-实测”）。
-fn group_views(p: &HashMap<String, Proxy>, chain: &[String]) -> (Option<GroupView>, Option<GroupView>) {
-    let view = |name: &str| -> Option<GroupView> {
-        let g = p.get(name)?;
-        Some(GroupView {
-            name: name.to_string(),
-            now: g.now.clone().unwrap_or_default(),
-            options: g
-                .all
-                .iter()
-                .map(|o| OptionView {
-                    name: o.clone(),
-                    count: p.get(o).filter(|x| x.is_group()).map(|x| x.all.len()),
-                })
-                .collect(),
+/// 链路上每个可切换的策略组（Selector），保持从入口往下的顺序。
+fn group_views(p: &HashMap<String, Proxy>, chain: &[String]) -> Vec<GroupView> {
+    chain
+        .iter()
+        .filter_map(|name| {
+            let g = p.get(name)?;
+            if !g.is_selector() || g.all.is_empty() {
+                return None;
+            }
+            Some(GroupView {
+                name: name.clone(),
+                kind: g.kind.clone(),
+                now: g.now.clone().unwrap_or_default(),
+                options: g
+                    .all
+                    .iter()
+                    .map(|o| OptionView {
+                        name: o.clone(),
+                        count: p.get(o).filter(|x| x.is_group()).map(|x| x.all.len()),
+                    })
+                    .collect(),
+            })
         })
-    };
-    let mut chips = None;
-    let mut nodes = None;
-    for name in chain {
-        let Some(g) = p.get(name) else { continue };
-        if !g.is_selector() || g.all.is_empty() {
-            continue;
-        }
-        let groups = g.all.iter().filter(|o| p.get(*o).map(|x| x.is_group()).unwrap_or(false)).count();
-        if groups * 2 >= g.all.len() {
-            chips = Some(name.clone());
-        } else {
-            nodes = Some(name.clone());
-        }
-    }
-    (chips.and_then(|n| view(&n)), nodes.and_then(|n| view(&n)))
+        .collect()
 }
-
