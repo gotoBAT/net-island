@@ -28,7 +28,7 @@
 
   // 超过 stale_secs 没有新结果就变灰（后端卡住时不会再发事件，所以在前端判断）。
   const status = $derived.by((): Status => {
-    if (!report) return { color: "gray", code: "stale", text: "检测中…" };
+    if (!report) return { color: "gray", code: "loading", text: "检测中…" };
     if (now - report.ts > report.stale_secs * 1000) {
       return { color: "gray", code: "stale", text: report.stale_text };
     }
@@ -63,6 +63,32 @@
     ro.observe(leftEl);
     ro.observe(rightEl);
     return () => ro.disconnect();
+  });
+
+  // Windows 胶囊宽度跟着内容走，避免固定太宽遮挡任务栏图标。
+  let pillEl = $state<HTMLElement>();
+  let lastPillW = 0;
+  function syncPillWidth() {
+    if (!pillEl) return;
+    const kids = Array.from(pillEl.children);
+    const contentW = kids.reduce((sum, el) => sum + el.scrollWidth, 0) + Math.max(0, kids.length - 1) * 7;
+    const w = Math.ceil(contentW + 26);
+    if (Math.abs(w - lastPillW) >= 2) {
+      lastPillW = w;
+      invoke("set_wing", { left: w, right: 0 });
+    }
+  }
+  $effect(() => {
+    if (layout.platform !== "windows" || layout.mode === "expanded" || !pillEl) return;
+    // 依赖文本和延迟变化，保证内容变长超过当前窗口宽度时也会重新测量。
+    void [short, parts.sub, ms];
+    const raf = requestAnimationFrame(syncPillWidth);
+    const ro = new ResizeObserver(syncPillWidth);
+    ro.observe(pillEl);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   });
 
   function setMode(mode: Mode) {
@@ -153,23 +179,44 @@
       <div class="win-panel">
         <Panel {report} {status} {now} {layout} topInset={2} onToast={showToast} />
       </div>
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="win-gap" style:height="{layout.notch_width}px" onclick={() => setMode("collapsed")}></div>
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+      <div class="win-dock" style:height="{layout.bar_height}px" style:padding-right="{layout.wing_right}px" onclick={() => setMode("collapsed")}>
+        <button
+          class="pill active"
+          class:flash
+          style:--c={COLORS[status.color]}
+          style:width="{layout.wing_left}px"
+          onclick={(e) => { e.stopPropagation(); setMode("collapsed"); }}
+          title={[status.text, hint(status.code)].filter(Boolean).join("\n")}
+        >
+          <span class="pill-inner">
+            {@render dot(!ok)}
+            <span class="pill-text" style:color={ok ? "#f2f2f7" : COLORS[status.color]}>{short}{#if ok && parts.sub}<span class="short-sub">{parts.sub}</span>{/if}</span>
+            {#if ms != null}<span class="pill-ms" style:color={latencyColor(ms)}>{ms}<small>ms</small></span>{/if}
+          </span>
+        </button>
+      </div>
     {:else}
       <button
         class="pill"
         class:flash
         style:--c={COLORS[status.color]}
         onclick={() => setMode("expanded")}
-        title="{status.text}\n{hint(status.code)}"
+        title={[status.text, hint(status.code)].filter(Boolean).join("\n")}
       >
-        {@render dot(!ok)}
-        <span class="pill-text">{status.text}</span>
-        {#if ms != null}<span class="pill-ms" style:color={latencyColor(ms)}>{ms}</span>{/if}
+        <span class="pill-inner" bind:this={pillEl}>
+          {@render dot(!ok)}
+          <span class="pill-text" style:color={ok ? "#f2f2f7" : COLORS[status.color]}>{short}{#if ok && parts.sub}<span class="short-sub">{parts.sub}</span>{/if}</span>
+          {#if ms != null}<span class="pill-ms" style:color={latencyColor(ms)}>{ms}<small>ms</small></span>{/if}
+        </span>
       </button>
     {/if}
   </div>
 {/if}
 
-{#if toast}<div class="toast" class:ok={toast.ok}>{toast.text}</div>{/if}
+{#if toast}<div class="toast" class:ok={toast.ok} style:bottom={layout.platform === "windows" && layout.mode === "expanded" ? `${layout.bar_height + layout.notch_width + 12}px` : undefined}>{toast.text}</div>{/if}
 
 <style>
   .dot {
@@ -230,7 +277,9 @@
   @keyframes fade { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 
   /* ---------- Windows 任务栏 ---------- */
-  .win { height: 100vh; width: 100vw; display: flex; align-items: flex-end; }
+  .win { height: 100vh; width: 100vw; display: flex; flex-direction: column; justify-content: flex-end; }
+  .win-gap { width: 100%; flex: none; }
+  .win-dock { width: 100%; flex: none; display: flex; justify-content: flex-end; box-sizing: border-box; }
   .pill {
     all: unset;
     box-sizing: border-box;
@@ -238,27 +287,34 @@
     height: 100%;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 12px 0 11px;
+    justify-content: center;
+    padding: 0 11px;
     border-radius: 999px;
     background: rgba(28, 28, 30, 0.9);
     border: 1px solid rgba(255, 255, 255, 0.09);
     font-size: 12.5px;
+    font-weight: 600;
     cursor: pointer;
+    overflow: hidden;
     transition: background 0.15s, border-color 0.3s;
   }
   .pill:hover { background: rgba(44, 44, 46, 0.95); }
+  .pill.active { background: rgba(44, 44, 46, 0.96); border-color: rgba(255, 255, 255, 0.22); }
   .pill.flash { animation: flashb 0.9s ease-in-out 5; }
   @keyframes flashb { 50% { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); } }
-  .pill-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pill-ms { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 11.5px; }
+  .pill-inner { display: inline-flex; align-items: center; gap: 7px; width: max-content; max-width: 100%; min-width: 0; }
+  .pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pill-ms { font-variant-numeric: tabular-nums; font-weight: 650; font-size: 12px; flex: none; }
+  .pill-ms small { font-size: 10px; margin-left: 1px; opacity: 0.75; font-weight: 500; }
   .win-panel {
     width: 100%;
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     background: #0b0b0c;
     border-radius: 18px;
     border: 1px solid rgba(255, 255, 255, 0.1);
     box-sizing: border-box;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     animation: fade 0.2s ease;

@@ -10,14 +10,31 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
 };
 
-const PILL_W: f64 = 230.0;
+const PILL_MIN_W: f64 = 88.0;
+const PILL_MAX_W: f64 = 230.0;
 const PILL_H: f64 = 30.0;
 const PANEL_W: f64 = 480.0;
 
 static MODE: Mutex<Mode> = Mutex::new(Mode::Collapsed);
+static PILL_W: Mutex<f64> = Mutex::new(124.0);
 
 pub fn current_mode() -> Mode {
     *MODE.lock().unwrap()
+}
+
+pub fn set_pill_width(app: &AppHandle, width: f64) {
+    let w = width.clamp(PILL_MIN_W, PILL_MAX_W).round();
+    let changed = {
+        let mut cur = PILL_W.lock().unwrap();
+        let c = (*cur - w).abs() >= 2.0;
+        if c {
+            *cur = w;
+        }
+        c
+    };
+    if changed && current_mode() != Mode::Expanded {
+        reposition(app, current_mode(), false);
+    }
 }
 
 fn hwnd(w: &WebviewWindow) -> Option<HWND> {
@@ -65,18 +82,23 @@ pub fn setup(app: &AppHandle) {
         let b = a.clone();
         let _ = a.run_on_main_thread(move || {
             if current_mode() != Mode::Expanded {
-                apply(&b, current_mode());
+                reposition(&b, current_mode(), false);
             }
         });
     });
 }
 
 pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
+    reposition(app, mode, true)
+}
+
+fn reposition(app: &AppHandle, mode: Mode, emit_layout: bool) -> Option<Layout> {
     let expanded = mode == Mode::Expanded;
     let w = app.get_webview_window("island")?;
     let h = hwnd(&w)?;
     let scale = w.scale_factor().unwrap_or(1.0);
-    let (pw, ph) = ((PILL_W * scale) as i32, (PILL_H * scale) as i32);
+    let pill_w = *PILL_W.lock().unwrap();
+    let (pw, ph) = ((pill_w * scale) as i32, (PILL_H * scale) as i32);
     let (bar, notify) = taskbar()?;
     let bar_h = bar.bottom - bar.top;
     let bar_w = bar.right - bar.left;
@@ -92,21 +114,37 @@ pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
         (s.width as i32 - pw - 16, s.height as i32 - ph - 64)
     };
 
-    let (x, y, cw, ch) = if expanded {
-        let (ew, eh) = ((PANEL_W * scale) as i32, (panel_height() * scale) as i32);
-        let x = (pill_x + pw - ew).max(0);
-        let y = if bottom_bar { bar.top - eh - (8.0 * scale) as i32 } else { pill_y - eh };
-        (x, y, ew, eh)
+    let gap_px = if bottom_bar {
+        (pill_y - (bar.top - (8.0 * scale) as i32)).max((8.0 * scale) as i32)
     } else {
-        (pill_x, pill_y, pw, ph)
+        (8.0 * scale) as i32
+    };
+    let (x, y, cw, ch, gap_logical, pill_right_inset) = if expanded {
+        let (ew, eh) = ((PANEL_W * scale) as i32, (panel_height() * scale) as i32);
+        let x = (pill_x + pw - ew).max(bar.left + (8.0 * scale) as i32);
+        let total_h = eh + gap_px + ph;
+        let y = (pill_y + ph - total_h).max(0);
+        let right_inset = ((x + ew) - (pill_x + pw)).max(0) as f64 / scale;
+        (x, y, ew, total_h, gap_px as f64 / scale, right_inset)
+    } else {
+        (pill_x, pill_y, pw, ph, 0.0, 0.0)
     };
     unsafe {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), x, y, cw, ch, SWP_NOACTIVATE);
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     let changed = std::mem::replace(&mut *MODE.lock().unwrap(), mode) != mode;
-    let layout = Layout { platform: "windows", mode, pinned: pinned(), has_notch: false, notch_width: 0.0, bar_height: PILL_H, wing_left: 0.0, wing_right: 0.0 };
-    if changed || expanded {
+    let layout = Layout {
+        platform: "windows",
+        mode,
+        pinned: pinned(),
+        has_notch: false,
+        notch_width: gap_logical,
+        bar_height: PILL_H,
+        wing_left: pill_w,
+        wing_right: pill_right_inset,
+    };
+    if emit_layout || changed || expanded {
         let _ = app.emit_to("island", "layout", layout.clone());
         if expanded {
             let _ = w.set_focus();

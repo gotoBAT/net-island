@@ -85,6 +85,7 @@ export function hint(code: string): string {
     router_unreachable: "连不上 R76S 上的 mihomo：检查路由器是否在线、controller 地址和密钥",
     offline: "国内外都不通：检查 Wi‑Fi 或网线",
     check_error: "检测本身出错：试试立即检测，或重启小组件",
+    loading: "正在检测当前网络状态…",
     stale: "检测停滞：试试立即检测，或重启小组件",
   };
   return m[code] ?? "";

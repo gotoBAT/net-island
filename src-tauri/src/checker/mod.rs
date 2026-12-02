@@ -305,24 +305,123 @@ async fn first_alive(cands: Vec<Client>) -> Option<(Client, String)> {
     None
 }
 
+fn is_virtual_iface(n: &str) -> bool {
+    let n = n.to_ascii_lowercase();
+    [
+        "utun", "tun", "tap", "wintun", "meta", "mihomo", "clash", "singbox", "sing-box",
+        "wg", "wireguard", "tailscale", "zerotier", "ppp", "ipsec",
+        "vmware", "virtualbox", "hyper-v", "vethernet",
+    ]
+    .iter()
+    .any(|p| n.contains(p))
+}
+
+fn is_fake_gateway(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_unspecified() || ip.is_loopback() || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+}
+
+/// 物理网卡的网关。TUN 开着时“默认网卡”可能是 utun/Mihomo，所以要跳过虚拟网卡。
+#[cfg(windows)]
+pub fn gateway_ip() -> Option<String> {
+    use std::net::Ipv4Addr;
+    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    // netdev 0.36 在 Windows 上遇到 MAC 长度为 0 的 TUN 网卡（如 Mihomo/Wintun）会直接 panic，
+    // 这里直接调 Win32 GetAdaptersAddresses 并跳过虚拟/隧道网卡。
+    const IF_TYPE_PPP: u32 = 23;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_PROP_VIRTUAL: u32 = 53;
+    const IF_TYPE_TUNNEL: u32 = 131;
+
+    let mut len: u32 = 0;
+    let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, GAA_FLAG_INCLUDE_GATEWAYS, None, None, &mut len) };
+    if r != ERROR_BUFFER_OVERFLOW.0 || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    let head = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
+    let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, GAA_FLAG_INCLUDE_GATEWAYS, None, Some(head), &mut len) };
+    if r != ERROR_SUCCESS.0 {
+        return None;
+    }
+
+    let mut best: Option<(u32, String)> = None;
+    let mut cur = head;
+    while !cur.is_null() {
+        let a = unsafe { &*cur };
+        cur = a.Next;
+        if a.OperStatus != IfOperStatusUp {
+            continue;
+        }
+        if matches!(a.IfType, IF_TYPE_PPP | IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_PROP_VIRTUAL | IF_TYPE_TUNNEL) {
+            continue;
+        }
+        let friendly = if a.FriendlyName.is_null() {
+            String::new()
+        } else {
+            unsafe { a.FriendlyName.to_string().unwrap_or_default() }
+        };
+        let desc = if a.Description.is_null() {
+            String::new()
+        } else {
+            unsafe { a.Description.to_string().unwrap_or_default() }
+        };
+        if is_virtual_iface(&friendly) || is_virtual_iface(&desc) {
+            continue;
+        }
+        let mut gw = a.FirstGatewayAddress;
+        while !gw.is_null() {
+            let g = unsafe { &*gw };
+            gw = g.Next;
+            let sa = g.Address.lpSockaddr;
+            if sa.is_null() {
+                continue;
+            }
+            if unsafe { (*sa).sa_family } == AF_INET {
+                let sin = unsafe { &*(sa as *const SOCKADDR_IN) };
+                let b = unsafe { sin.sin_addr.S_un.S_un_b };
+                let ip = Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4);
+                if !is_fake_gateway(ip) {
+                    let metric = a.Ipv4Metric;
+                    if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
+                        best = Some((metric, ip.to_string()));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map(|(_, ip)| ip)
+}
+
 /// 物理网卡的网关。TUN 开着时“默认网卡”可能是 utun，所以要跳过虚拟网卡。
+#[cfg(not(windows))]
 pub fn gateway_ip() -> Option<String> {
     if let Ok(g) = netdev::get_default_gateway() {
         if let Some(ip) = g.ipv4.first() {
-            return Some(ip.to_string());
+            if !is_fake_gateway(*ip) {
+                return Some(ip.to_string());
+            }
         }
     }
-    let virt = |n: &str| {
-        let n = n.to_ascii_lowercase();
-        ["utun", "tun", "tap", "wintun", "meta", "mihomo", "clash", "singbox", "sing-box", "wg", "ppp", "ipsec"]
-            .iter()
-            .any(|p| n.starts_with(p))
-    };
     let mut ifs = netdev::get_interfaces();
     ifs.sort_by_key(|i| i.index);
     ifs.iter()
-        .filter(|i| i.is_up() && !virt(&i.name) && !virt(i.friendly_name.as_deref().unwrap_or("")))
-        .find_map(|i| i.gateway.as_ref()?.ipv4.first().map(|ip| ip.to_string()))
+        .filter(|i| i.is_up() && !is_virtual_iface(&i.name) && !is_virtual_iface(i.friendly_name.as_deref().unwrap_or("")))
+        .find_map(|i| {
+            i.gateway
+                .as_ref()?
+                .ipv4
+                .first()
+                .filter(|ip| !is_fake_gateway(**ip))
+                .map(|ip| ip.to_string())
+        })
 }
 
 fn now_ms() -> u64 {

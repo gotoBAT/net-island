@@ -45,7 +45,22 @@ impl Client {
             #[cfg(unix)]
             Transport::Unix(p) => Box::new(tokio::net::UnixStream::connect(p).await?),
             #[cfg(windows)]
-            Transport::Pipe(p) => Box::new(tokio::net::windows::named_pipe::ClientOptions::new().open(p)?),
+            Transport::Pipe(p) => {
+                // Windows 命名管道并发繁忙时会瞬间返回 ERROR_PIPE_BUSY (231)，短暂重试几次。
+                const ERROR_PIPE_BUSY: i32 = 231;
+                let mut attempts = 0;
+                let pipe = loop {
+                    match tokio::net::windows::named_pipe::ClientOptions::new().open(p) {
+                        Ok(pipe) => break pipe,
+                        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempts < 5 => {
+                            attempts += 1;
+                            tokio::time::sleep(Duration::from_millis(30)).await;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                };
+                Box::new(pipe)
+            }
             #[allow(unreachable_patterns)]
             _ => bail!("此平台不支持该连接方式"),
         })

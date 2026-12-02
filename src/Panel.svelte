@@ -193,7 +193,7 @@
   <div class="card path">
     {#each hops as h, i (i)}
       {#if i > 0}<div class="link {h.state}"><span></span></div>{/if}
-      <div class="hop {h.state}" title="{h.label}\n{h.sub}">
+      <div class="hop {h.state}" title={`${h.label}\n${h.sub}`}>
         <div class="hop-icon">
           {#if h.flag}<span class="hop-flag">{h.flag}</span>{:else}<Icon name={h.icon} size={14} />{/if}
         </div>
@@ -220,7 +220,7 @@
       <div class="spark"><Sparkline ticks={report?.history ?? []} width={190} height={22} /></div>
     </div>
     <div class="col">
-      <button class="card tile click" disabled={!eg} onclick={() => eg && copy(eg.ip, "出口 IP")} title="{egressFull(eg)}\n点击复制 IP">
+      <button class="card tile click" disabled={!eg} onclick={() => eg && copy(eg.ip, "出口 IP")} title={`${egressFull(eg)}\n点击复制 IP`}>
         <div class="k"><Icon name="globe" size={11} />出口{egressAge != null ? ` · ${egressAge < 60 ? "刚刚" : `${Math.floor(egressAge / 60)} 分钟前`}` : ""}</div>
         <div class="place">
           {#if eg?.country_code}<span class="place-flag">{flag(eg.country_code)}</span>{/if}

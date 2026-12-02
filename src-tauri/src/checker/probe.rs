@@ -96,9 +96,16 @@ pub async fn foreign_egress(c: &reqwest::Client) -> Option<Egress> {
     Some(Egress { ip: v.ip, country: v.country.clone(), country_code: v.country, region: v.region, city: v.city })
 }
 
-/// 国内视角看到的出口（一般就是当前网络的真实公网 IP）。
+/// 国内视角看到的出口（一般就是当前网络的真实公网 IPv4）。
 pub async fn domestic_egress(c: &reqwest::Client) -> Option<String> {
-    for url in ["https://4.ipw.cn", "https://myip.ipip.net"] {
+    // 优先使用 IPv4 国内源，避免在双栈网络下 myip.ipip.net 返回 IPv6 导致解析不到 IPv4。
+    for url in [
+        "https://4.ipw.cn",
+        "https://ddns.oray.com/checkip",
+        "https://whois.pconline.com.cn/ipJson.jsp?json=true",
+        "http://ip.3322.net",
+        "https://myip.ipip.net",
+    ] {
         if let Ok(r) = c.get(url).send().await {
             if let Ok(t) = r.text().await {
                 if let Some(ip) = first_ipv4(&t) {

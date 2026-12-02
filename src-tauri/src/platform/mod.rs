@@ -109,10 +109,15 @@ pub fn current_mode(label: &str) -> Mode {
     }
 }
 
-/// 刘海两侧宽度（仅 macOS 有意义）。必须在主线程调用。
+/// 刘海两侧宽度（macOS）或任务栏胶囊宽度（Windows）。必须在主线程调用。
 pub fn set_wing(app: &AppHandle, left: f64, right: f64) {
     #[cfg(target_os = "macos")]
     macos::set_wing(app, left, right);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let _ = right;
+        windows::set_pill_width(app, left);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (app, left, right);
 }
