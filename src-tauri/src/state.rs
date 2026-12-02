@@ -109,8 +109,8 @@ mod tests {
         Snapshot {
             foreign_ok: true,
             domestic_ok: true,
-            egress_foreign: Some("172.233.78.43".into()),
-            egress_domestic: Some("116.1.2.3".into()),
+            egress_foreign: Some("203.0.113.43".into()),
+            egress_domestic: Some("198.51.100.3".into()),
             ..Default::default()
         }
     }

@@ -83,7 +83,7 @@ fn first_ipv4(s: &str) -> Option<String> {
 mod tests {
     #[test]
     fn finds_ip() {
-        assert_eq!(super::first_ipv4("当前 IP：116.1.2.3  来自于：中国").as_deref(), Some("116.1.2.3"));
+        assert_eq!(super::first_ipv4("当前 IP：198.51.100.3  来自于：中国").as_deref(), Some("198.51.100.3"));
         assert_eq!(super::first_ipv4("nope"), None);
     }
 }

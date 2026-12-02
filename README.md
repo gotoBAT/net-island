@@ -74,3 +74,7 @@ Windows 安装包用 GitHub Actions 构建（`.github/workflows/build.yml`，手
 - macOS 没有原生“灵动岛”API，这里用的是置顶的黑色窗口盖在刘海上。全屏应用里也会显示。
 - Windows 不显示国旗 emoji，所以出口国家会显示成两位代码（如 `JP`）。
 - Windows 11 的任务栏没有开放的嵌入接口，胶囊是一个置顶小窗口，每 2 秒重新置顶一次。
+
+## License
+
+MIT

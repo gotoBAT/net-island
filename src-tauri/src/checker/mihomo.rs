@@ -290,10 +290,10 @@ mod tests {
     fn chain_follows_now() {
         let mut m = HashMap::new();
         let g = |now: &str| Proxy { kind: "Selector".into(), now: Some(now.into()), all: vec![now.into()] };
-        m.insert("飞鸟云".to_string(), g("实测国家"));
+        m.insert("机场".to_string(), g("实测国家"));
         m.insert("实测国家".to_string(), g("日本-实测"));
         m.insert("日本-实测".to_string(), g("大阪"));
         m.insert("大阪".to_string(), Proxy { kind: "Vless".into(), now: None, all: vec![] });
-        assert_eq!(resolve_chain(&m, "飞鸟云"), vec!["飞鸟云", "实测国家", "日本-实测", "大阪"]);
+        assert_eq!(resolve_chain(&m, "机场"), vec!["机场", "实测国家", "日本-实测", "大阪"]);
     }
 }
