@@ -22,6 +22,7 @@ export interface Egress {
   ip: string;
   country: string;
   country_code: string;
+  region: string;
   city: string;
 }
 

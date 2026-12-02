@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import Panel from "./Panel.svelte";
   import Sparkline from "./Sparkline.svelte";
-  import { COLORS, countryName, flag, hint, latencyColor, shortText } from "./lib/format";
+  import { COLORS, egressFull, egressPlace, flag, hint, latencyColor, shortText } from "./lib/format";
   import type { Layout, Mode, Report, Status } from "./lib/types";
 
   const isWindows = navigator.userAgent.includes("Windows");
@@ -34,8 +34,9 @@
 
   const ok = $derived(status.color === "green" || status.color === "blue");
   const eg = $derived(report?.egress ?? null);
-  const country = $derived(countryName(eg?.country_code, eg?.country ?? ""));
-  const short = $derived(ok ? country || shortText(status.code, status.text) : shortText(status.code, status.text));
+  // 收起态只显示最具体的地点（如“洛杉矶”），国旗已经表明国家。
+  const place = $derived(egressPlace(eg));
+  const short = $derived(ok ? place || shortText(status.code, status.text) : shortText(status.code, status.text));
   const recent = $derived((report?.history ?? []).slice(-12));
   const ms = $derived(status.code === "stale" ? null : (report?.foreign_ms ?? null));
 
@@ -96,7 +97,7 @@
         <div class="wing left">
           {@render dot(!ok)}
           {#if ok && eg?.country_code}<span class="flag">{flag(eg.country_code)}</span>{/if}
-          <span class="short" style:color={ok ? "#f2f2f7" : COLORS[status.color]}>{short}</span>
+          <span class="short" style:color={ok ? "#f2f2f7" : COLORS[status.color]} title={egressFull(eg)}>{short}</span>
         </div>
         <div></div>
         <div class="wing right">

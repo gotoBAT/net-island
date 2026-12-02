@@ -189,10 +189,14 @@ fn tray_title(r: &Report) -> String {
     if let Some(t) = short {
         return t.to_string();
     }
+    // “美国·洛杉矶”；没有城市时只显示国家。
     let country = r
         .egress
         .as_ref()
-        .map(|e| country_zh(&e.country_code).map(str::to_string).unwrap_or_else(|| e.country_code.clone()))
+        .map(|e| {
+            let c = country_zh(&e.country_code).map(str::to_string).unwrap_or_else(|| e.country_code.clone());
+            if e.city.is_empty() { c } else { format!("{c}·{}", e.city) }
+        })
         .unwrap_or_default();
     match r.foreign_ms {
         Some(ms) if !country.is_empty() => format!("{country} {ms}ms"),

@@ -1,4 +1,4 @@
-name: release
+name: build
 
 on:
   workflow_dispatch:
@@ -10,9 +10,6 @@ permissions:
 
 jobs:
   build:
-    # 只有发布 Release 需要写权限
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -35,19 +32,8 @@ jobs:
           workspaces: src-tauri
       - run: npm ci
       - run: cargo test --manifest-path src-tauri/Cargo.toml
-      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          args: ${{ matrix.args }}
-          # 推 tag 时发布到 GitHub Release；手动触发时只上传构建产物
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: NetIsland ${{ github.ref_name }}
-          releaseBody: |
-            macOS：下载 `.dmg`（Apple Silicon / Intel 通用）。未签名，首次打开请右键 → 打开，或在“系统设置 → 隐私与安全性”里允许。
-            Windows：下载 `.msi` 或 `-setup.exe`。未签名，SmartScreen 提示时点“更多信息 → 仍要运行”。
-          releaseDraft: false
-          prerelease: false
+      # 只构建并上传产物；Release 由维护者用 `gh release create` 手动发布，CI 只需只读权限。
+      - run: npx tauri build ${{ matrix.args }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: net-island-${{ matrix.platform }}

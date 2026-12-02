@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import Sparkline from "./Sparkline.svelte";
-  import { COLORS, clock, copyText, countryName, flag, hhmm, hint, latencyColor, modeLabel } from "./lib/format";
+  import { COLORS, clock, copyText, egressCountry, egressFull, egressPlace, flag, hhmm, hint, latencyColor, modeLabel } from "./lib/format";
   import type { Color, Layout, Report, Status } from "./lib/types";
 
   let { report, status, now, layout, onToast }: {
@@ -51,7 +51,7 @@
     };
     const exit: Hop = {
       icon: flag(eg?.country_code) || "🌐",
-      label: eg ? eg.city || countryName(eg.country_code, eg.country) : "出口",
+      label: eg ? egressPlace(eg) : "出口",
       sub: eg?.ip ?? "未知",
       state: !eg ? "idle" : sameEgress ? "bad" : "ok",
     };
@@ -123,7 +123,7 @@
       `状态：${status.text}（${status.color}）`,
       `网关：${r.gateway ?? "—"} · 经 R76S：${yes(r.via_router)} · TUN：${yes(r.local_tun)} · 模式：${r.mode ?? "—"}`,
       `国外：${r.foreign_ok ? `通 ${r.foreign_ms}ms` : "不通"} · 国内：${r.domestic_ok ? "通" : "不通"}`,
-      `出口：${eg ? `${eg.ip} ${countryName(eg.country_code, eg.country)} ${eg.city}` : "—"} · 国内出口：${r.domestic_ip ?? "—"}`,
+      `出口：${eg ? `${eg.ip} ${egressFull(eg)}` : "—"} · 国内出口：${r.domestic_ip ?? "—"}`,
       `链路：${r.chain.join(" → ") || "—"}`,
       `Controller：${r.controller ?? "—"} · ${r.core_version ?? ""}`,
       `最近变化：${r.changes.map((c) => `${hhmm(c.ts)} ${c.text}`).join(" ← ")}`,
@@ -175,7 +175,8 @@
     </div>
     <button class="tile click" disabled={!eg} onclick={() => eg && copy(eg.ip, "出口 IP")} title="点击复制">
       <div class="k">出口 {egressAge != null ? `· ${egressAge < 60 ? "刚刚" : `${Math.floor(egressAge / 60)} 分钟前`}` : ""}</div>
-      <div class="v sm">{flag(eg?.country_code)} {eg ? countryName(eg.country_code, eg.country) : "—"}</div>
+      <div class="v sm" title={egressFull(eg)}>{flag(eg?.country_code)} {eg ? egressPlace(eg) : "—"}</div>
+      <div class="sub">{eg ? [egressCountry(eg), eg.region].filter((x, i, a) => x && x !== egressPlace(eg) && a.indexOf(x) === i).join(" · ") || " " : " "}</div>
       <div class="mono">{eg?.ip ?? "—"}</div>
     </button>
     <button class="tile click" disabled={!report?.domestic_ip} onclick={() => report?.domestic_ip && copy(report.domestic_ip, "国内出口 IP")} title="点击复制">
@@ -183,6 +184,7 @@
       <div class="v sm" style:color={sameEgress ? COLORS.red : eg && report?.domestic_ip ? COLORS.green : "#8e8e93"}>
         {sameEgress ? "与出口相同" : eg && report?.domestic_ip ? "已分流" : "—"}
       </div>
+      <div class="sub">{sameEgress ? "国外流量没走代理" : eg && report?.domestic_ip ? "国内外走不同线路" : " "}</div>
       <div class="mono">{report?.domestic_ip ?? "—"}</div>
     </button>
   </div>
@@ -314,6 +316,7 @@
   .v { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .v small { font-size: 11px; font-weight: 500; margin-left: 2px; opacity: 0.75; }
   .v.sm { font-size: 14px; line-height: 1.5; }
+  .sub { color: #8e8e93; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mono { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 11px; color: #c7c7cc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .spark { margin-top: 1px; }
 

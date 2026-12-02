@@ -107,3 +107,25 @@ export async function copyText(text: string): Promise<void> {
     ta.remove();
   }
 }
+
+const hasCJK = (s: string) => /[\u4e00-\u9fff]/.test(s);
+
+/** 出口所在国家的中文名：数据源已给中文就直接用，否则按国家代码翻译。 */
+export function egressCountry(eg: { country: string; country_code: string } | null): string {
+  if (!eg) return "";
+  if (eg.country && hasCJK(eg.country)) return eg.country;
+  return countryName(eg.country_code, eg.country);
+}
+
+/** 最具体的地点：城市 > 州/省 > 国家。 */
+export function egressPlace(eg: { country: string; country_code: string; region: string; city: string } | null): string {
+  if (!eg) return "";
+  return eg.city || eg.region || egressCountry(eg);
+}
+
+/** 完整地区：“美国 · 加州 · 洛杉矶”（相同的层级去重）。 */
+export function egressFull(eg: { country: string; country_code: string; region: string; city: string } | null): string {
+  if (!eg) return "";
+  const parts = [egressCountry(eg), eg.region, eg.city].filter(Boolean);
+  return parts.filter((p, i) => parts.indexOf(p) === i).join(" · ");
+}

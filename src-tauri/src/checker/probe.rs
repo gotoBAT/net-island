@@ -25,13 +25,46 @@ pub async fn reach(c: &reqwest::Client, url: &str, timeout: Duration) -> Option<
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct Egress {
     pub ip: String,
+    /// 国家名（ip-api 给中文，备用源给英文）
     pub country: String,
     pub country_code: String,
+    /// 州 / 省，如“加州”
+    pub region: String,
+    /// 城市，如“洛杉矶”
     pub city: String,
 }
 
 /// 国外视角看到的出口（带地理位置）。
 pub async fn foreign_egress(c: &reqwest::Client) -> Option<Egress> {
+    // 首选 ip-api：直接给中文国家 / 州 / 城市名（免费版只有 http，每分钟 45 次，够用）。
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct IpApi {
+        status: String,
+        query: String,
+        #[serde(default)]
+        country: String,
+        #[serde(default)]
+        country_code: String,
+        #[serde(default)]
+        region_name: String,
+        #[serde(default)]
+        city: String,
+    }
+    let url = "http://ip-api.com/json/?lang=zh-CN&fields=status,query,country,countryCode,regionName,city";
+    if let Ok(r) = c.get(url).send().await {
+        if let Ok(v) = r.json::<IpApi>().await {
+            if v.status == "success" {
+                return Some(Egress {
+                    ip: v.query,
+                    country: v.country,
+                    country_code: v.country_code,
+                    region: v.region_name,
+                    city: v.city,
+                });
+            }
+        }
+    }
     #[derive(Deserialize)]
     struct IpSb {
         ip: String,
@@ -40,11 +73,13 @@ pub async fn foreign_egress(c: &reqwest::Client) -> Option<Egress> {
         #[serde(default)]
         country_code: String,
         #[serde(default)]
+        region: String,
+        #[serde(default)]
         city: String,
     }
     if let Ok(r) = c.get("https://api.ip.sb/geoip").send().await {
         if let Ok(v) = r.json::<IpSb>().await {
-            return Some(Egress { ip: v.ip, country: v.country, country_code: v.country_code, city: v.city });
+            return Some(Egress { ip: v.ip, country: v.country, country_code: v.country_code, region: v.region, city: v.city });
         }
     }
     #[derive(Deserialize)]
@@ -53,10 +88,12 @@ pub async fn foreign_egress(c: &reqwest::Client) -> Option<Egress> {
         #[serde(default)]
         country: String,
         #[serde(default)]
+        region: String,
+        #[serde(default)]
         city: String,
     }
     let v: IpInfo = c.get("https://ipinfo.io/json").send().await.ok()?.json().await.ok()?;
-    Some(Egress { ip: v.ip, country: v.country.clone(), country_code: v.country, city: v.city })
+    Some(Egress { ip: v.ip, country: v.country.clone(), country_code: v.country, region: v.region, city: v.city })
 }
 
 /// 国内视角看到的出口（一般就是当前网络的真实公网 IP）。
