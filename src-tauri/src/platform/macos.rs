@@ -1,0 +1,148 @@
+//! macOS：把窗口贴在刘海上做成“灵动岛”。
+//! 收起时只露出刘海左右两侧；鼠标移上去时向下展开。
+//! 没有刘海的屏幕（外接显示器）退化为屏幕顶部居中的悬浮胶囊。
+
+use super::Layout;
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSEvent, NSScreen, NSWindow, NSWindowCollectionBehavior};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+pub const EXPANDED_W: f64 = 440.0;
+pub const EXPANDED_H: f64 = 300.0;
+
+static EXPANDED: AtomicBool = AtomicBool::new(false);
+static WING: Mutex<f64> = Mutex::new(120.0);
+static HOVER: Mutex<Option<(bool, Instant)>> = Mutex::new(None);
+
+fn ns_window(w: &WebviewWindow) -> Option<&'static NSWindow> {
+    let ptr = w.ns_window().ok()?;
+    if ptr.is_null() {
+        return None;
+    }
+    Some(unsafe { &*(ptr as *const NSWindow) })
+}
+
+/// 优先用带刘海的内建屏，否则主屏。
+fn target_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
+    let screens = NSScreen::screens(mtm);
+    for s in screens.iter() {
+        if s.safeAreaInsets().top > 0.0 {
+            return Some(s.clone());
+        }
+    }
+    NSScreen::mainScreen(mtm)
+}
+
+struct Geo {
+    screen: NSRect,
+    notch_w: f64,
+    bar_h: f64,
+    has_notch: bool,
+}
+
+fn geometry(mtm: MainThreadMarker) -> Option<Geo> {
+    let s = target_screen(mtm)?;
+    let f = s.frame();
+    let top = s.safeAreaInsets().top;
+    if top > 0.0 {
+        let l = s.auxiliaryTopLeftArea();
+        let r = s.auxiliaryTopRightArea();
+        let notch_w = (f.size.width - l.size.width - r.size.width).max(0.0);
+        Some(Geo { screen: f, notch_w, bar_h: top, has_notch: true })
+    } else {
+        let vis = s.visibleFrame();
+        let bar = (f.origin.y + f.size.height) - (vis.origin.y + vis.size.height);
+        Some(Geo { screen: f, notch_w: 0.0, bar_h: if bar > 0.0 { bar } else { 24.0 }, has_notch: false })
+    }
+}
+
+pub fn setup(app: &AppHandle, wing: f64) {
+    *WING.lock().unwrap() = wing;
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+    let Some(w) = app.get_webview_window("island") else { return };
+    if let Some(ns) = ns_window(&w) {
+        // 高于菜单栏（mainMenu = 24），这样才能盖在刘海区域上。
+        ns.setLevel(27);
+        ns.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+        ns.setHasShadow(false);
+    }
+    apply(app, false);
+    let _ = w.show();
+    spawn_hover_watch(app.clone());
+}
+
+/// 计算并应用窗口位置；必须在主线程调用。
+pub fn apply(app: &AppHandle, expanded: bool) -> Option<Layout> {
+    let mtm = MainThreadMarker::new()?;
+    let w = app.get_webview_window("island")?;
+    let ns = ns_window(&w)?;
+    let g = geometry(mtm)?;
+    let wing = *WING.lock().unwrap();
+    let (width, height) = if expanded {
+        (EXPANDED_W.max(g.notch_w + 2.0 * wing), EXPANDED_H)
+    } else if g.has_notch {
+        (g.notch_w + 2.0 * wing, g.bar_h)
+    } else {
+        (2.0 * wing + 40.0, g.bar_h)
+    };
+    let top = g.screen.origin.y + g.screen.size.height;
+    let frame = NSRect::new(
+        NSPoint::new(g.screen.origin.x + (g.screen.size.width - width) / 2.0, top - height),
+        NSSize::new(width, height),
+    );
+    ns.setFrame_display(frame, true);
+    EXPANDED.store(expanded, Ordering::SeqCst);
+    let layout = Layout {
+        platform: "macos",
+        expanded,
+        has_notch: g.has_notch,
+        notch_width: g.notch_w,
+        bar_height: g.bar_h,
+    };
+    let _ = app.emit("layout", layout.clone());
+    Some(layout)
+}
+
+/// 用轮询鼠标位置实现悬停展开：非激活窗口里 WebView 收不到可靠的 hover 事件。
+fn spawn_hover_watch(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(120));
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(w) = a.get_webview_window("island") else { return };
+            let Some(ns) = ns_window(&w) else { return };
+            let p = NSEvent::mouseLocation();
+            let f = ns.frame();
+            let inside = p.x >= f.origin.x
+                && p.x <= f.origin.x + f.size.width
+                && p.y >= f.origin.y
+                && p.y <= f.origin.y + f.size.height + 2.0;
+            let expanded = EXPANDED.load(Ordering::SeqCst);
+            let mut h = HOVER.lock().unwrap();
+            let since = match *h {
+                Some((was, t)) if was == inside => t,
+                _ => {
+                    *h = Some((inside, Instant::now()));
+                    return;
+                }
+            };
+            let dwell = since.elapsed();
+            drop(h);
+            if inside && !expanded && dwell >= Duration::from_millis(150) {
+                apply(&a, true);
+            } else if !inside && expanded && dwell >= Duration::from_millis(400) {
+                apply(&a, false);
+            }
+        });
+    });
+}

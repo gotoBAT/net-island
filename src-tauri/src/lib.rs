@@ -1,0 +1,191 @@
+mod checker;
+mod config;
+mod platform;
+mod state;
+
+use checker::{Engine, Report};
+use config::Config;
+use state::Color;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{TrayIcon, TrayIconBuilder};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_opener::OpenerExt;
+
+type Eng<'a> = State<'a, Arc<Engine>>;
+
+#[tauri::command]
+async fn get_report(engine: Eng<'_>) -> Result<Option<Report>, String> {
+    Ok(engine.last.lock().await.clone())
+}
+
+#[tauri::command]
+fn set_expanded(app: AppHandle, expanded: bool) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        platform::apply(&a, expanded);
+    });
+}
+
+#[tauri::command]
+fn check_now(engine: Eng<'_>) {
+    engine.wake.notify_one();
+}
+
+#[tauri::command]
+async fn retest_egress(engine: Eng<'_>) -> Result<(), String> {
+    engine.request_egress().await;
+    Ok(())
+}
+
+/// 切换策略组节点。只由用户在面板上点击触发。
+#[tauri::command]
+async fn select_proxy(engine: Eng<'_>, group: String, name: String) -> Result<(), String> {
+    let client = engine.active_client().await.ok_or("没有可用的 controller")?;
+    client.select(&group, &name).await.map_err(|e| e.to_string())?;
+    engine.request_egress().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_panel(app: AppHandle, engine: Eng<'_>) -> Result<(), String> {
+    let url = engine.config.lock().await.panel_url.clone();
+    if url.is_empty() {
+        return Err("配置里没有 panel_url".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn config_dir(app: &AppHandle) -> std::path::PathBuf {
+    app.path().app_config_dir().expect("config dir")
+}
+
+fn dot_icon(c: Color) -> Image<'static> {
+    let (r, g, b) = match c {
+        Color::Green => (0x34, 0xc7, 0x59),
+        Color::Red => (0xff, 0x3b, 0x30),
+        Color::Yellow => (0xff, 0xcc, 0x00),
+        Color::Blue => (0x0a, 0x84, 0xff),
+        Color::Gray => (0x8e, 0x8e, 0x93),
+    };
+    const N: u32 = 32;
+    let mut px = vec![0u8; (N * N * 4) as usize];
+    let c0 = (N as f32 - 1.0) / 2.0;
+    for y in 0..N {
+        for x in 0..N {
+            let d = ((x as f32 - c0).powi(2) + (y as f32 - c0).powi(2)).sqrt();
+            let a = (11.5 - d).clamp(0.0, 1.0);
+            let i = ((y * N + x) * 4) as usize;
+            px[i..i + 4].copy_from_slice(&[r, g, b, (a * 255.0) as u8]);
+        }
+    }
+    Image::new_owned(px, N, N)
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<TrayIcon> {
+    let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
+    let check = MenuItem::with_id(app, "check", "立即检测", true, None::<&str>)?;
+    let egress = MenuItem::with_id(app, "egress", "重测出口", true, None::<&str>)?;
+    let open_cfg = MenuItem::with_id(app, "open_config", "打开配置文件…", true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload", "重新加载配置", true, None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, "autostart", "开机自启", true, autostart_on, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 NetIsland", true, None::<&str>)?;
+    let sep = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(app, &[&check, &egress, &sep()?, &open_cfg, &reload, &auto, &sep()?, &quit])?;
+
+    TrayIconBuilder::with_id("main")
+        .icon(dot_icon(Color::Gray))
+        .tooltip("NetIsland")
+        .menu(&menu)
+        .on_menu_event(move |app, ev| {
+            let engine = app.state::<Arc<Engine>>().inner().clone();
+            match ev.id().as_ref() {
+                "check" => engine.wake.notify_one(),
+                "egress" => {
+                    tauri::async_runtime::spawn(async move { engine.request_egress().await });
+                }
+                "open_config" => {
+                    let p = Config::path(&config_dir(app));
+                    let _ = app.opener().open_path(p.to_string_lossy(), None::<&str>);
+                }
+                "reload" => {
+                    let dir = config_dir(app);
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        match Config::load_or_init(&dir) {
+                            Ok(c) => {
+                                *engine.config.lock().await = c;
+                                engine.request_egress().await;
+                            }
+                            Err(e) => {
+                                let _ = app.emit("toast", format!("配置文件有误：{e}"));
+                            }
+                        }
+                    });
+                }
+                "autostart" => {
+                    let al = app.autolaunch();
+                    let _ = if al.is_enabled().unwrap_or(false) { al.disable() } else { al.enable() };
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .build(app)
+}
+
+async fn check_loop(app: AppHandle, engine: Arc<Engine>, tray: Option<TrayIcon>) {
+    let mut last_color = None;
+    loop {
+        let report = engine.run_once().await;
+        let _ = app.emit("report", &report);
+        #[cfg(debug_assertions)]
+        eprintln!("[report] {}", serde_json::to_string(&report).unwrap_or_default());
+        if let Some(t) = &tray {
+            if last_color != Some(report.status.color) {
+                let _ = t.set_icon(Some(dot_icon(report.status.color)));
+                last_color = Some(report.status.color);
+            }
+            let _ = t.set_tooltip(Some(format!("NetIsland · {}", report.status.text)));
+        }
+        let interval = engine.config.lock().await.interval_secs.max(3);
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            _ = engine.wake.notified() => {}
+        }
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let cfg = Config::load_or_init(&config_dir(&handle)).unwrap_or_else(|e| {
+                eprintln!("config.json 解析失败，本次使用默认配置：{e}");
+                Config::default()
+            });
+            let wing = cfg.notch_wing;
+            let engine = Engine::new(cfg);
+            app.manage(engine.clone());
+            let tray = build_tray(&handle).map_err(|e| eprintln!("托盘创建失败：{e}")).ok();
+            platform::setup(&handle, wing);
+            tauri::async_runtime::spawn(check_loop(handle, engine, tray));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_report,
+            set_expanded,
+            check_now,
+            retest_egress,
+            select_proxy,
+            open_panel
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running NetIsland");
+}
