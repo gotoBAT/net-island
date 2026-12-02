@@ -128,14 +128,12 @@ impl Engine {
                 None => (None, None, false),
             }
         };
-        let local_tun = if via_router {
-            None
-        } else {
-            match &client {
-                Some(c) => c.tun_enabled().await.ok(),
-                None => None,
-            }
+        let configs = match &client {
+            Some(c) => c.configs().await.ok(),
+            None => None,
         };
+        let local_tun = if via_router { None } else { configs.as_ref().map(|c| c.0) };
+        let global_mode = configs.as_ref().map(|c| c.1 == "global").unwrap_or(false);
 
         // 2. 探测（并发）
         let (foreign_ms, domestic_ms) = tokio::join!(
@@ -178,6 +176,7 @@ impl Engine {
             domestic_ok,
             egress_foreign: egress.as_ref().map(|e| e.ip.clone()),
             egress_domestic: egress_domestic.clone(),
+            global_mode,
         };
         let group_label = if !cfg.group_label.is_empty() {
             cfg.group_label.clone()
@@ -241,7 +240,13 @@ impl Engine {
         let mut cache = self.egress.lock().await;
         let fresh = cache
             .as_ref()
-            .map(|c| c.key == key && c.at.elapsed() < Duration::from_secs(cfg.egress_refresh_secs))
+            .map(|c| {
+                c.key == key
+                    && c.at.elapsed() < Duration::from_secs(cfg.egress_refresh_secs)
+                    // 上次没查到、这次网络又通了，就立刻重查，不等 5 分钟。
+                    && !(foreign_ok && c.foreign.is_none())
+                    && !(domestic_ok && c.domestic.is_none())
+            })
             .unwrap_or(false);
         if forced || !fresh {
             let (f, d) = tokio::join!(

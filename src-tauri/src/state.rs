@@ -51,12 +51,15 @@ pub struct Snapshot {
     pub egress_foreign: Option<String>,
     /// 访问国内 IP 服务看到的出口（家宽 / 当前网络的真实 IP）。
     pub egress_domestic: Option<String>,
+    /// 全局模式下国内 IP 服务也走代理，两个出口必然相同，不能据此判断直连。
+    pub global_mode: bool,
 }
 
 impl Snapshot {
     /// 国外出口 == 国内出口：说明国外流量其实走了直连。
     fn egress_is_direct(&self) -> bool {
-        matches!((&self.egress_foreign, &self.egress_domestic), (Some(a), Some(b)) if a == b)
+        !self.global_mode
+            && matches!((&self.egress_foreign, &self.egress_domestic), (Some(a), Some(b)) if a == b)
     }
 }
 
@@ -153,6 +156,13 @@ mod tests {
     fn group_placeholder() {
         let s = Snapshot { via_router: true, router_api_ok: true, ..base() };
         assert_eq!(run(s).text, "电脑组 · 代理正常");
+    }
+
+    #[test]
+    fn global_mode_same_egress_is_not_direct() {
+        let mut s = Snapshot { local_tun: Some(true), global_mode: true, ..base() };
+        s.egress_foreign = s.egress_domestic.clone();
+        assert_eq!(run(s).color, Color::Blue);
     }
 
     #[test]

@@ -33,8 +33,8 @@
 
 第一次运行会自动生成 `config.json`，从托盘菜单“打开配置文件…”打开，改完点“重新加载配置”。
 
-- macOS：`~/Library/Application Support/dev.netisland.app/config.json`
-- Windows：`%APPDATA%\dev.netisland.app\config.json`
+- macOS：`~/Library/Application Support/dev.netisland.widget/config.json`
+- Windows：`%APPDATA%\dev.netisland.widget\config.json`
 
 R76S 装好后，一般改这几项就够了：
 

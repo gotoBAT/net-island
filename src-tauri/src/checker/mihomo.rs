@@ -85,8 +85,17 @@ impl Client {
         req += &payload;
         s.write_all(req.as_bytes()).await?;
         s.flush().await?;
+        // Windows 命名管道在对端关闭时可能报 broken pipe 而不是干净的 EOF：已收到数据就当作结束。
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).await?;
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                Err(_) if !raw.is_empty() => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
         parse_response(&raw)
     }
 
@@ -106,9 +115,10 @@ impl Client {
         Ok(v["version"].as_str().unwrap_or("?").to_string())
     }
 
-    pub async fn tun_enabled(&self) -> Result<bool> {
+    /// (TUN 是否开启, 代理模式 rule/global/direct)
+    pub async fn configs(&self) -> Result<(bool, String)> {
         let v: Value = self.get_json("/configs").await?;
-        Ok(v["tun"]["enable"].as_bool().unwrap_or(false))
+        Ok((v["tun"]["enable"].as_bool().unwrap_or(false), v["mode"].as_str().unwrap_or("").to_lowercase()))
     }
 
     pub async fn proxies(&self) -> Result<HashMap<String, Proxy>> {
