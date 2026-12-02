@@ -76,4 +76,6 @@ export interface Layout {
   has_notch: boolean;
   notch_width: number;
   bar_height: number;
+  wing_left: number;
+  wing_right: number;
 }

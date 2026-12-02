@@ -3,7 +3,7 @@
 //! - 没刘海的屏（外接显示器）：菜单栏正中的黑色胶囊。
 //! 收起 / 状态变化提醒 / 悬停展开 三种形态；插拔显示器、改分辨率时自动增删窗口。
 
-use super::{build_window, pinned, Layout, Mode};
+use super::{build_window, panel_height, pinned, Layout, Mode};
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSScreen, NSWindow, NSWindowCollectionBehavior};
@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const EXPANDED_W: f64 = 480.0;
-const EXPANDED_H: f64 = 432.0;
 const ALERT_EXTRA_W: f64 = 120.0;
 const ALERT_EXTRA_H: f64 = 46.0;
 const LABEL_PREFIX: &str = "island-";
@@ -31,7 +30,8 @@ struct Geo {
 }
 
 struct State {
-    wing: f64,
+    wing_l: f64,
+    wing_r: f64,
     display: String,
     screens: HashMap<String, Geo>,
     modes: HashMap<String, Mode>,
@@ -139,7 +139,8 @@ fn configure(w: &WebviewWindow) {
 
 pub fn setup(app: &AppHandle, wing: f64, display: &str) {
     *STATE.lock().unwrap() = Some(State {
-        wing,
+        wing_l: wing,
+        wing_r: wing,
         display: display.to_string(),
         screens: HashMap::new(),
         modes: HashMap::new(),
@@ -174,7 +175,12 @@ fn reconcile(app: &AppHandle) {
             None => match build_window(app, &label) {
                 Ok(w) => {
                     configure(&w);
-                    apply(app, &label, Mode::Collapsed);
+                    // NETISLAND_DEMO_EXPANDED=1：启动即展开并固定，用于截图预览。
+                    let demo = std::env::var("NETISLAND_DEMO_EXPANDED").is_ok();
+                    if demo {
+                        super::PINNED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    apply(app, &label, if demo { Mode::Expanded } else { Mode::Collapsed });
                     let _ = w.show();
                 }
                 Err(e) => eprintln!("创建窗口 {label} 失败：{e}"),
@@ -187,20 +193,50 @@ fn reconcile(app: &AppHandle) {
     }
 }
 
+/// 前端按内容测出刘海两侧需要的宽度；变化时重排所有收起 / 提醒态的窗口。
+pub fn set_wing(app: &AppHandle, left: f64, right: f64) {
+    let (l, r) = (left.clamp(48.0, 240.0), right.clamp(48.0, 240.0));
+    let changed = with_state(|s| {
+        let c = (s.wing_l - l).abs() >= 1.0 || (s.wing_r - r).abs() >= 1.0;
+        s.wing_l = l;
+        s.wing_r = r;
+        c
+    });
+    if !changed {
+        return;
+    }
+    let labels: Vec<String> = with_state(|s| s.screens.keys().cloned().collect());
+    for l in labels {
+        let m = current_mode(&l);
+        if m != Mode::Expanded {
+            apply(app, &l, m);
+        }
+    }
+}
+
 /// 计算并应用某个窗口的位置；必须在主线程调用。
 pub fn apply(app: &AppHandle, label: &str, mode: Mode) -> Option<Layout> {
     let w = app.get_webview_window(label)?;
     let ns = ns_window(&w)?;
-    let (g, wing) = with_state(|s| (s.screens.get(label).copied(), s.wing));
+    let (g, wl, wr) = with_state(|s| (s.screens.get(label).copied(), s.wing_l, s.wing_r));
     let g = g?;
-    let base_w = if g.has_notch { g.notch_w + 2.0 * wing } else { 2.0 * wing + 40.0 };
-    let (width, height) = match mode {
-        Mode::Expanded => (EXPANDED_W.max(base_w), EXPANDED_H),
-        Mode::Alert => (base_w + ALERT_EXTRA_W, g.bar_h + ALERT_EXTRA_H),
-        Mode::Collapsed => (base_w, g.bar_h),
+    let gap = if g.has_notch { g.notch_w } else { 24.0 };
+    let base_w = wl + gap + wr;
+    let center = g.x + g.w / 2.0;
+    // 收起态左右不对称：刘海（或中缝）始终居中，左边宽 wl、右边宽 wr。
+    let (x, width, height) = match mode {
+        Mode::Expanded => {
+            let w = EXPANDED_W.max(base_w);
+            (center - w / 2.0, w, panel_height())
+        }
+        Mode::Alert => {
+            let w = base_w.max(wl.max(wr) * 2.0 + gap) + ALERT_EXTRA_W;
+            (center - w / 2.0, w, g.bar_h + ALERT_EXTRA_H)
+        }
+        Mode::Collapsed => (center - gap / 2.0 - wl, base_w, g.bar_h),
     };
     let top = g.y + g.h;
-    let frame = NSRect::new(NSPoint::new(g.x + (g.w - width) / 2.0, top - height), NSSize::new(width, height));
+    let frame = NSRect::new(NSPoint::new(x, top - height), NSSize::new(width, height));
     ns.setFrame_display(frame, true);
     with_state(|s| s.modes.insert(label.to_string(), mode));
     let layout = Layout {
@@ -208,8 +244,10 @@ pub fn apply(app: &AppHandle, label: &str, mode: Mode) -> Option<Layout> {
         mode,
         pinned: pinned(),
         has_notch: g.has_notch,
-        notch_width: g.notch_w,
+        notch_width: gap,
         bar_height: g.bar_h,
+        wing_left: wl,
+        wing_right: wr,
     };
     let _ = app.emit_to(label, "layout", layout.clone());
     Some(layout)

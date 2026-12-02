@@ -33,6 +33,22 @@ fn set_mode(app: AppHandle, window: tauri::WebviewWindow, mode: Option<platform:
     });
 }
 
+/// 前端按内容测量面板高度后上报；上报的窗口如果正展开着，立即按新高度重排。
+/// （多块屏共用一个高度，所以每个窗口都要各自重排，不能只看高度有没有变。）
+#[tauri::command]
+fn set_panel_height(app: AppHandle, window: tauri::WebviewWindow, height: f64) {
+    *platform::PANEL_HEIGHT.lock().unwrap() = height.clamp(220.0, 640.0).round();
+    if platform::current_mode(window.label()) == platform::Mode::Expanded {
+        set_mode(app, window, None);
+    }
+}
+
+#[tauri::command]
+fn set_wing(app: AppHandle, left: f64, right: f64) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || platform::set_wing(&a, left, right));
+}
+
 #[tauri::command]
 fn set_pinned(app: AppHandle, window: tauri::WebviewWindow, pinned: bool) {
     platform::PINNED.store(pinned, std::sync::atomic::Ordering::SeqCst);
@@ -189,13 +205,17 @@ fn tray_title(r: &Report) -> String {
     if let Some(t) = short {
         return t.to_string();
     }
-    // “美国·洛杉矶”；没有城市时只显示国家。
+    // “🇺🇸 洛杉矶”：国旗表明国家，文字只放城市；没有城市时用州/省或国家名。
     let country = r
         .egress
         .as_ref()
         .map(|e| {
-            let c = country_zh(&e.country_code).map(str::to_string).unwrap_or_else(|| e.country_code.clone());
-            if e.city.is_empty() { c } else { format!("{c}·{}", e.city) }
+            let name = country_zh(&e.country_code).map(str::to_string).unwrap_or_else(|| e.country.clone());
+            let place = [&e.city, &e.region].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or(name);
+            match flag_emoji(&e.country_code) {
+                Some(f) => format!("{f} {place}"),
+                None => place,
+            }
         })
         .unwrap_or_default();
     match r.foreign_ms {
@@ -203,6 +223,14 @@ fn tray_title(r: &Report) -> String {
         Some(ms) => format!("{ms}ms"),
         None => country,
     }
+}
+
+fn flag_emoji(code: &str) -> Option<String> {
+    let c = code.trim().to_ascii_uppercase();
+    if c.len() != 2 || !c.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(c.chars().map(|ch| char::from_u32(0x1F1E6 + (ch as u32 - 'A' as u32)).unwrap()).collect())
 }
 
 fn country_zh(code: &str) -> Option<&'static str> {
@@ -272,6 +300,8 @@ pub fn run() {
             js_log,
             set_mode,
             set_pinned,
+            set_panel_height,
+            set_wing,
             test_group,
             check_now,
             retest_egress,

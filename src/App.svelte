@@ -1,10 +1,11 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { onMount } from "svelte";
   import Panel from "./Panel.svelte";
   import Sparkline from "./Sparkline.svelte";
-  import { COLORS, egressFull, egressShort, flag, hint, latencyColor, shortText } from "./lib/format";
+  import { COLORS, egressFull, egressParts, flag, hint, latencyColor, shortText } from "./lib/format";
   import type { Layout, Mode, Report, Status } from "./lib/types";
 
   const isWindows = navigator.userAgent.includes("Windows");
@@ -17,6 +18,8 @@
     has_notch: true,
     notch_width: 0,
     bar_height: 32,
+    wing_left: 120,
+    wing_right: 120,
   });
   let now = $state(Date.now());
   let toast = $state<{ text: string; ok: boolean } | null>(null);
@@ -34,11 +37,33 @@
 
   const ok = $derived(status.color === "green" || status.color === "blue");
   const eg = $derived(report?.egress ?? null);
-  // 收起态显示“美国·洛杉矶”。
-  const place = $derived(egressShort(eg));
-  const short = $derived(ok ? place || shortText(status.code, status.text) : shortText(status.code, status.text));
+  // 收起态：城市大字 + 国家小号灰字。
+  const parts = $derived(egressParts(eg));
+  const short = $derived(ok ? parts.main || shortText(status.code, status.text) : shortText(status.code, status.text));
   const recent = $derived((report?.history ?? []).slice(-12));
   const ms = $derived(status.code === "stale" ? null : (report?.foreign_ms ?? null));
+
+  // 刘海两侧宽度跟着内容走：取左右两侧内容较宽的一边。
+  let leftEl = $state<HTMLElement>();
+  let rightEl = $state<HTMLElement>();
+  let lastL = 0;
+  let lastR = 0;
+  $effect(() => {
+    if (layout.platform !== "macos" || !leftEl || !rightEl) return;
+    const ro = new ResizeObserver(() => {
+      if (!leftEl || !rightEl) return;
+      const l = Math.ceil(leftEl.scrollWidth + 22);
+      const r = Math.ceil(rightEl.scrollWidth + 22);
+      if (Math.abs(l - lastL) >= 2 || Math.abs(r - lastR) >= 2) {
+        lastL = l;
+        lastR = r;
+        invoke("set_wing", { left: l, right: r });
+      }
+    });
+    ro.observe(leftEl);
+    ro.observe(rightEl);
+    return () => ro.disconnect();
+  });
 
   function setMode(mode: Mode) {
     invoke("set_mode", { mode });
@@ -69,11 +94,13 @@
         report = e.payload;
         if (e.payload.changed) onChanged();
       }),
-      listen<Layout>("layout", (e) => (layout = e.payload)),
+      // 每块屏一个窗口：只收发给自己的布局事件（全局 listen 会收到所有窗口的）。
+      getCurrentWebviewWindow().listen<Layout>("layout", (e) => (layout = e.payload)),
       listen<string>("toast", (e) => showToast(e.payload)),
     ];
     invoke<Report | null>("get_report").then((r) => r && (report = r));
-    invoke("set_mode", { mode: null });
+    // 必须等监听注册完再请求布局，否则后端回发的 layout 事件会丢。
+    Promise.all(unlisten).then(() => invoke("set_mode", { mode: null }));
     return () => {
       clearInterval(t);
       unlisten.forEach((p) => p.then((f) => f()));
@@ -90,19 +117,26 @@
     {#if layout.mode === "expanded"}
       <div class="mac-panel">
         <div class="spacer"></div>
-        <Panel {report} {status} {now} {layout} onToast={showToast} />
+        <Panel {report} {status} {now} {layout} topInset={layout.bar_height - 4} onToast={showToast} />
       </div>
     {:else}
-      <div class="wings" style:grid-template-columns="1fr {layout.notch_width}px 1fr">
+      <div
+        class="wings"
+        style:grid-template-columns={layout.mode === "collapsed" ? `${layout.wing_left}px ${layout.notch_width}px ${layout.wing_right}px` : `1fr ${layout.notch_width}px 1fr`}
+      >
         <div class="wing left">
-          {@render dot(!ok)}
-          {#if ok && eg?.country_code}<span class="flag">{flag(eg.country_code)}</span>{/if}
-          <span class="short" style:color={ok ? "#f2f2f7" : COLORS[status.color]} title={egressFull(eg)}>{short}</span>
+          <div class="measure" bind:this={leftEl}>
+            {@render dot(!ok)}
+            {#if ok && eg?.country_code}<span class="flag">{flag(eg.country_code)}</span>{/if}
+            <span class="short" style:color={ok ? "#f2f2f7" : COLORS[status.color]} title={egressFull(eg)}>{short}{#if ok && parts.sub}<span class="short-sub">{parts.sub}</span>{/if}</span>
+          </div>
         </div>
         <div></div>
         <div class="wing right">
-          {#if recent.length > 1}<Sparkline ticks={recent} width={34} height={14} dots={false} />{/if}
-          <span class="ms" style:color={latencyColor(ms)}>{ms != null ? `${ms}` : "—"}<small>ms</small></span>
+          <div class="measure" bind:this={rightEl}>
+            {#if recent.length > 1}<Sparkline ticks={recent} width={30} height={14} dots={false} />{/if}
+            <span class="ms" style:color={latencyColor(ms)}>{ms != null ? `${ms}` : "—"}<small>ms</small></span>
+          </div>
         </div>
       </div>
       {#if layout.mode === "alert"}
@@ -117,7 +151,7 @@
   <div class="win {layout.mode}">
     {#if layout.mode === "expanded"}
       <div class="win-panel">
-        <Panel {report} {status} {now} {layout} onToast={showToast} />
+        <Panel {report} {status} {now} {layout} topInset={2} onToast={showToast} />
       </div>
     {:else}
       <button
@@ -171,10 +205,13 @@
   .mac-panel { height: 100%; display: flex; flex-direction: column; }
   .spacer { height: calc(var(--bar) - 4px); flex: none; }
   .wings { display: grid; height: var(--bar); flex: none; align-items: center; }
-  .wing { display: flex; align-items: center; gap: 7px; padding: 0 14px; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 600; }
-  .wing.right { justify-content: flex-end; gap: 8px; }
+  .wing { display: flex; align-items: center; gap: 7px; padding: 0 11px; white-space: nowrap; overflow: hidden; font-size: 13px; font-weight: 600; }
+  .wing.right { justify-content: flex-end; }
+  .measure { display: flex; align-items: center; gap: 7px; width: max-content; flex: none; }
+  .wing.right .measure { gap: 7px; }
   .flag { font-size: 14px; }
   .short { overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.2px; }
+  .short-sub { margin-left: 5px; font-size: 11px; font-weight: 500; color: #8e8e93; }
   .ms { font-variant-numeric: tabular-nums; font-weight: 650; }
   .ms small { font-size: 10px; margin-left: 2px; opacity: 0.75; font-weight: 500; }
   .alert {

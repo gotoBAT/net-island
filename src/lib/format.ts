@@ -137,3 +137,13 @@ export function egressShort(eg: { country: string; country_code: string; region:
   const local = eg.city || eg.region;
   return local && local !== c ? `${c}·${local}` : c;
 }
+
+type Geo = { country: string; country_code: string; region: string; city: string };
+
+/** 分层地点：主（城市，没有就州/省、国家）+ 次（国家，和主相同时为空）。 */
+export function egressParts(eg: Geo | null): { main: string; sub: string } {
+  if (!eg) return { main: "", sub: "" };
+  const country = egressCountry(eg);
+  const main = eg.city || eg.region || country;
+  return { main, sub: main === country ? "" : country };
+}

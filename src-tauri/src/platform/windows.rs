@@ -1,6 +1,6 @@
 //! Windows：任务栏托盘左边的小胶囊，点击后在任务栏上方展开详情。
 
-use super::{pinned, Layout, Mode};
+use super::{panel_height, pinned, Layout, Mode};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -13,7 +13,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const PILL_W: f64 = 230.0;
 const PILL_H: f64 = 30.0;
 const PANEL_W: f64 = 480.0;
-const PANEL_H: f64 = 400.0;
 
 static MODE: Mutex<Mode> = Mutex::new(Mode::Collapsed);
 
@@ -94,7 +93,7 @@ pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
     };
 
     let (x, y, cw, ch) = if expanded {
-        let (ew, eh) = ((PANEL_W * scale) as i32, (PANEL_H * scale) as i32);
+        let (ew, eh) = ((PANEL_W * scale) as i32, (panel_height() * scale) as i32);
         let x = (pill_x + pw - ew).max(0);
         let y = if bottom_bar { bar.top - eh - (8.0 * scale) as i32 } else { pill_y - eh };
         (x, y, ew, eh)
@@ -106,7 +105,7 @@ pub fn apply(app: &AppHandle, mode: Mode) -> Option<Layout> {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     let changed = std::mem::replace(&mut *MODE.lock().unwrap(), mode) != mode;
-    let layout = Layout { platform: "windows", mode, pinned: pinned(), has_notch: false, notch_width: 0.0, bar_height: PILL_H };
+    let layout = Layout { platform: "windows", mode, pinned: pinned(), has_notch: false, notch_width: 0.0, bar_height: PILL_H, wing_left: 0.0, wing_right: 0.0 };
     if changed || expanded {
         let _ = app.emit_to("island", "layout", layout.clone());
         if expanded {

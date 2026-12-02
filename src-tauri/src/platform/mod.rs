@@ -24,6 +24,16 @@ pub struct Layout {
     pub has_notch: bool,
     pub notch_width: f64,
     pub bar_height: f64,
+    /// 刘海左右两侧的宽度（左右按各自内容定宽，不对称）。
+    pub wing_left: f64,
+    pub wing_right: f64,
+}
+
+/// 展开面板的高度（逻辑像素），由前端按内容测量后上报。
+pub static PANEL_HEIGHT: std::sync::Mutex<f64> = std::sync::Mutex::new(420.0);
+
+pub fn panel_height() -> f64 {
+    *PANEL_HEIGHT.lock().unwrap()
 }
 
 /// 固定后展开面板不会因为鼠标移开 / 失去焦点而收起。
@@ -97,4 +107,12 @@ pub fn current_mode(label: &str) -> Mode {
         let _ = label;
         Mode::Collapsed
     }
+}
+
+/// 刘海两侧宽度（仅 macOS 有意义）。必须在主线程调用。
+pub fn set_wing(app: &AppHandle, left: f64, right: f64) {
+    #[cfg(target_os = "macos")]
+    macos::set_wing(app, left, right);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, left, right);
 }
