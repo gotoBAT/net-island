@@ -60,7 +60,7 @@
 
   const sourceLabel = $derived.by(() => {
     if (!report) return "";
-    if (report.source === "router") return "OpenClash";
+    if (report.source === "router") return (report.controller ?? "").startsWith("lanekeep:") ? "LaneKeep" : "OpenClash";
     if (report.source === "none") return "无 controller";
     const c = report.controller ?? "";
     return c.startsWith("unix:") || c.startsWith("pipe:") ? "Clash Verge" : "本机 mihomo";
@@ -72,7 +72,7 @@
     if (!r) return [];
     const local: Hop = { icon: "laptop", label: "本机", sub: r.gateway ?? "无网关", state: r.gateway ? "ok" : "bad" };
     let entry: Hop;
-    if (r.via_router) entry = { icon: "router", label: "R76S", sub: r.router_api_ok ? "OpenClash" : "API 不通", state: r.router_api_ok ? "ok" : "bad" };
+    if (r.via_router) entry = { icon: "router", label: "R76S", sub: r.router_api_ok ? sourceLabel : "API 不通", state: r.router_api_ok ? "ok" : "bad" };
     else if (r.local_tun) entry = { icon: "shield", label: "TUN", sub: sourceLabel, state: "ok" };
     else if (r.source === "local") entry = { icon: "off", label: "TUN 未开", sub: sourceLabel, state: "bad" };
     else entry = { icon: "off", label: "无代理", sub: "直连", state: "bad" };

@@ -2,6 +2,7 @@
 //! 交给 state::classify 得到状态，再通过事件推给前端。
 
 pub mod discover;
+pub mod lanekeep;
 pub mod mihomo;
 pub mod probe;
 
@@ -95,6 +96,7 @@ pub struct Engine {
     history: Mutex<VecDeque<Tick>>,
     changes: Mutex<VecDeque<Change>>,
     counters: Mutex<(u64, u64)>,
+    lanekeep_session: Mutex<Option<lanekeep::Session>>,
     pub last: Mutex<Option<Report>>,
     http: reqwest::Client,
 }
@@ -109,6 +111,7 @@ impl Engine {
             history: Mutex::new(VecDeque::new()),
             changes: Mutex::new(VecDeque::new()),
             counters: Mutex::new((0, 0)),
+            lanekeep_session: Mutex::new(None),
             last: Mutex::new(None),
             http: probe::http(),
         })
@@ -119,11 +122,14 @@ impl Engine {
         self.wake.notify_one();
     }
 
-    /// 当前该用哪个 controller（经 R76S 用路由器的，否则用本机的）。
+    /// 当前该用哪个 mihomo controller（经 R76S 用路由器的，否则用本机的）。
     pub async fn active_client(&self) -> Option<Client> {
         let cfg = self.config.lock().await.clone();
         let via_router = cfg.router_configured() && gateway_ip().as_deref() == Some(cfg.router_ip.trim());
         if via_router {
+            if lanekeep::is_lanekeep(&cfg.router_controller) {
+                return None;
+            }
             discover::candidates(&cfg.router_controller).into_iter().next()
         } else {
             first_alive(discover::candidates(&cfg.local_controller)).await.map(|(c, _)| c)
@@ -132,22 +138,36 @@ impl Engine {
 
     pub async fn run_once(&self) -> Report {
         let cfg = self.config.lock().await.clone();
-        let gateway = gateway_ip();
+        let gw_info = gateway_info();
+        let gateway = gw_info.as_ref().map(|g| g.gateway.clone());
+        let local_ip = gw_info.as_ref().and_then(|g| g.local_ip.clone());
         let via_router = cfg.router_configured() && gateway.as_deref() == Some(cfg.router_ip.trim());
+        let use_lanekeep = via_router && lanekeep::is_lanekeep(&cfg.router_controller);
 
         // 1. controller
-        let (client, core_version, router_api_ok) = if via_router {
+        let (client, controller_desc, core_version, router_api_ok, lk_info) = if use_lanekeep {
+            let mut sess = self.lanekeep_session.lock().await;
+            match lanekeep::fetch(&self.http, &mut sess, &cfg.router_controller, &cfg.router_ip, local_ip.as_deref()).await {
+                Ok(info) => (None, Some(info.controller.clone()), Some(info.version.clone()), true, Some(info)),
+                Err(_) => (None, None, None, false, None),
+            }
+        } else if via_router {
             let c = discover::candidates(&cfg.router_controller).into_iter().next();
             let v = match &c {
                 Some(c) => c.version().await.ok(),
                 None => None,
             };
             let ok = v.is_some();
-            (c.filter(|_| ok), v, ok)
+            let c = c.filter(|_| ok);
+            let desc = c.as_ref().map(|x| x.describe());
+            (c, desc, v, ok, None)
         } else {
             match first_alive(discover::candidates(&cfg.local_controller)).await {
-                Some((c, v)) => (Some(c), Some(v), false),
-                None => (None, None, false),
+                Some((c, v)) => {
+                    let desc = Some(c.describe());
+                    (Some(c), desc, Some(v), false, None)
+                }
+                None => (None, None, None, false, None),
             }
         };
         let configs = match &client {
@@ -155,7 +175,11 @@ impl Engine {
             None => None,
         };
         let local_tun = if via_router { None } else { configs.as_ref().map(|c| c.0) };
-        let mode = configs.as_ref().map(|c| c.1.clone()).filter(|m| !m.is_empty());
+        let mode = if let Some(info) = &lk_info {
+            info.mode.clone()
+        } else {
+            configs.as_ref().map(|c| c.1.clone()).filter(|m| !m.is_empty())
+        };
         let global_mode = mode.as_deref() == Some("global");
 
         // 2. 探测（并发）
@@ -167,22 +191,27 @@ impl Engine {
         let domestic_ok = domestic_ms.is_some();
 
         // 3. 链路
-        let proxies = match &client {
-            Some(c) => c.proxies().await.ok(),
-            None => None,
+        let (entry, chain, groups) = if let Some(info) = &lk_info {
+            (Some(info.group.clone()), info.chain.clone(), vec![])
+        } else {
+            let proxies = match &client {
+                Some(c) => c.proxies().await.ok(),
+                None => None,
+            };
+            let entry = proxies.as_ref().and_then(|p| {
+                if !cfg.entry_group.is_empty() && p.contains_key(&cfg.entry_group) {
+                    Some(cfg.entry_group.clone())
+                } else {
+                    mihomo::guess_entry(p)
+                }
+            });
+            let chain = match (&proxies, &entry) {
+                (Some(p), Some(e)) => mihomo::resolve_chain(p, e),
+                _ => vec![],
+            };
+            let groups = proxies.as_ref().map(|p| group_views(p, &chain)).unwrap_or_default();
+            (entry, chain, groups)
         };
-        let entry = proxies.as_ref().and_then(|p| {
-            if !cfg.entry_group.is_empty() && p.contains_key(&cfg.entry_group) {
-                Some(cfg.entry_group.clone())
-            } else {
-                mihomo::guess_entry(p)
-            }
-        });
-        let chain = match (&proxies, &entry) {
-            (Some(p), Some(e)) => mihomo::resolve_chain(p, e),
-            _ => vec![],
-        };
-        let groups = proxies.as_ref().map(|p| group_views(p, &chain)).unwrap_or_default();
 
         // 4. 出口（有缓存）
         let source = if via_router { "router" } else if client.is_some() { "local" } else { "none" };
@@ -236,7 +265,7 @@ impl Engine {
             status,
             ts,
             source,
-            controller: client.as_ref().map(|c| c.describe()),
+            controller: controller_desc,
             core_version,
             gateway,
             via_router,
@@ -321,9 +350,19 @@ fn is_fake_gateway(ip: std::net::Ipv4Addr) -> bool {
     ip.is_unspecified() || ip.is_loopback() || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
 }
 
-/// 物理网卡的网关。TUN 开着时“默认网卡”可能是 utun/Mihomo，所以要跳过虚拟网卡。
-#[cfg(windows)]
+#[derive(Debug, Clone)]
+pub struct GatewayInfo {
+    pub gateway: String,
+    pub local_ip: Option<String>,
+}
+
 pub fn gateway_ip() -> Option<String> {
+    gateway_info().map(|g| g.gateway)
+}
+
+/// 物理网卡的网关与本机 IP。TUN 开着时“默认网卡”可能是 utun/Mihomo，所以要跳过虚拟网卡。
+#[cfg(windows)]
+pub fn gateway_info() -> Option<GatewayInfo> {
     use std::net::Ipv4Addr;
     use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
     use windows::Win32::NetworkManagement::IpHelper::{
@@ -351,7 +390,7 @@ pub fn gateway_ip() -> Option<String> {
         return None;
     }
 
-    let mut best: Option<(u32, String)> = None;
+    let mut best: Option<(u32, GatewayInfo)> = None;
     let mut cur = head;
     while !cur.is_null() {
         let a = unsafe { &*cur };
@@ -390,37 +429,60 @@ pub fn gateway_ip() -> Option<String> {
                 if !is_fake_gateway(ip) {
                     let metric = a.Ipv4Metric;
                     if best.as_ref().map(|(m, _)| metric < *m).unwrap_or(true) {
-                        best = Some((metric, ip.to_string()));
+                        let mut local_ip = None;
+                        let mut ua = a.FirstUnicastAddress;
+                        while !ua.is_null() {
+                            let u = unsafe { &*ua };
+                            ua = u.Next;
+                            let usa = u.Address.lpSockaddr;
+                            if !usa.is_null() && unsafe { (*usa).sa_family } == AF_INET {
+                                let usin = unsafe { &*(usa as *const SOCKADDR_IN) };
+                                let ub = unsafe { usin.sin_addr.S_un.S_un_b };
+                                let uip = Ipv4Addr::new(ub.s_b1, ub.s_b2, ub.s_b3, ub.s_b4);
+                                if !uip.is_unspecified() && !uip.is_loopback() && !uip.is_link_local() {
+                                    local_ip = Some(uip.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        best = Some((metric, GatewayInfo { gateway: ip.to_string(), local_ip }));
                     }
                     break;
                 }
             }
         }
     }
-    best.map(|(_, ip)| ip)
+    best.map(|(_, info)| info)
 }
 
-/// 物理网卡的网关。TUN 开着时“默认网卡”可能是 utun，所以要跳过虚拟网卡。
+/// 物理网卡的网关与本机 IP。TUN 开着时“默认网卡”可能是 utun，所以要跳过虚拟网卡。
 #[cfg(not(windows))]
-pub fn gateway_ip() -> Option<String> {
+pub fn gateway_info() -> Option<GatewayInfo> {
+    let mut ifs = netdev::get_interfaces();
+    ifs.sort_by_key(|i| i.index);
     if let Ok(g) = netdev::get_default_gateway() {
         if let Some(ip) = g.ipv4.first() {
             if !is_fake_gateway(*ip) {
-                return Some(ip.to_string());
+                let local_ip = ifs
+                    .iter()
+                    .find(|i| i.gateway.as_ref().map(|gw| gw.ipv4.contains(ip)).unwrap_or(false))
+                    .and_then(|i| i.ipv4.first())
+                    .map(|n| n.addr().to_string());
+                return Some(GatewayInfo { gateway: ip.to_string(), local_ip });
             }
         }
     }
-    let mut ifs = netdev::get_interfaces();
-    ifs.sort_by_key(|i| i.index);
     ifs.iter()
         .filter(|i| i.is_up() && !is_virtual_iface(&i.name) && !is_virtual_iface(i.friendly_name.as_deref().unwrap_or("")))
         .find_map(|i| {
-            i.gateway
+            let gw = i
+                .gateway
                 .as_ref()?
                 .ipv4
                 .first()
-                .filter(|ip| !is_fake_gateway(**ip))
-                .map(|ip| ip.to_string())
+                .filter(|ip| !is_fake_gateway(**ip))?;
+            let local_ip = i.ipv4.first().map(|n| n.addr().to_string());
+            Some(GatewayInfo { gateway: gw.to_string(), local_ip })
         })
 }
 

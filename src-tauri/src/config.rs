@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Controller {
-    /// "auto" | "http" | "unix" | "pipe"
+    /// "auto" | "http" | "unix" | "pipe" | "lanekeep"
     pub kind: String,
-    /// http: "http://192.168.1.1:9090"；unix: socket 路径；pipe: "\\\\.\\pipe\\verge-mihomo"
+    /// http: "http://192.168.1.1:9090"；lanekeep: "http://192.168.1.1"；unix: socket 路径；pipe: "\\\\.\\pipe\\verge-mihomo"
     pub address: String,
+    /// mihomo 密钥；lanekeep 可填 "密码"（默认 root）或 "用户名:密码"
     pub secret: String,
 }
 
